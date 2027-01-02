@@ -8,6 +8,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { SessionManager, SessionManagerConfig } from '../../../../src/session/session-manager.js';
 import { DebugLanguage, ENGINE_GUARD_UNCHECKED_ENTRIES_FIELD, ENGINE_GUARD_UNCHECKED_FIELD, MockAdapterPolicy, type AdapterPolicy } from '@debugmcp/shared';
 import { createMockDependencies, overridePolicy } from './session-manager-test-utils.js';
+import { mergeLaunchArguments } from '../../../../src/session/launch/proxy-launcher.js';
 import { reresolveAnchors } from '../../../../src/session/breakpoints/anchor-resolution.js';
 
 describe('SessionManager - breakpoint addressing (#271)', () => {
@@ -146,6 +147,142 @@ describe('SessionManager - breakpoint addressing (#271)', () => {
       ]);
     });
 
+    describe('launch target selection (#1667)', () => {
+      const commands = { processCreateCommands: ['opaque'] };
+      const target = { targetCreateCommands: ['opaque'] };
+      beforeEach(() => {
+        vi.mocked(dependencies.adapterRegistry.getFactoryMetadata).mockResolvedValue({
+          language: 'mock', displayName: 'Mock', version: '0', author: 'test', description: 'test',
+          modes: { launch: true, attach: 'none', launchTargetCommandKeys: Object.keys({ ...commands, ...target }) }
+        });
+      });
+
+      it('shares DAP precedence and reserved-key filtering with the proxy', () => {
+        expect(mergeLaunchArguments({ stopOnEntry: true }, { stopOnEntry: false }, {
+          request: 'attach', __attachMode: true, ...commands
+        })).toEqual({ effectiveLaunchArgs: { stopOnEntry: false }, adapterExtras: commands });
+      });
+
+      it('uses an unfamiliar key on first load and names only supplied keys in the warning', async () => {
+        const session = await sessionManager.createSession({ language: DebugLanguage.MOCK });
+        const registry = dependencies.adapterRegistry;
+        vi.mocked(registry.getFactoryMetadata).mockResolvedValue({
+          ...registry.getAdapterInfo('mock')!,
+          modes: { launch: true, attach: 'none', launchTargetCommandKeys: ['choose', 'other', 'empty'] }
+        });
+        const start = sessionManager.startDebugging(session.id, 'test.py', [], {}, false, {
+          choose: 'opaque', other: false, empty: []
+        });
+        expect.soft(sessionManager.targetChangeInFlight(session.id)).toBe(true);
+        const result = await start;
+        expect.soft(sessionManager.getSession(session.id)!.run.targetLocality).toBe('unknown');
+        expect(result.data?.warning).toMatch(/choose and other chose the launch target.*statement.*expectedContent.*stale-build.*line context/);
+        expect(result.data?.warning).not.toMatch(/opaque|empty/);
+      });
+
+      it('records the awaited declaration even if the loaded factory predicted a plain launch', async () => {
+        const session = await sessionManager.createSession({ language: DebugLanguage.MOCK });
+        const registry = dependencies.adapterRegistry;
+        registry.getLoadedFactory = () => ({
+          getMetadata: () => registry.getAdapterInfo('mock')!, createAdapter: vi.fn(), validate: vi.fn()
+        });
+        const start = sessionManager.startDebugging(session.id, 'test.py', [], {}, false, commands);
+        expect(sessionManager.targetChangeInFlight(session.id)).toBe(false);
+        expect((await start).success).toBe(true);
+        expect(sessionManager.getSession(session.id)!.run.targetLocality).toBe('unknown');
+      });
+
+      it('takes no claim for loaded modes without a declaration and still reads metadata', async () => {
+        const session = await sessionManager.createSession({ language: DebugLanguage.MOCK });
+        const registry = dependencies.adapterRegistry;
+        const info = { ...registry.getAdapterInfo('mock')!, modes: { launch: true, attach: 'none' as const } };
+        registry.getLoadedFactory = () => ({ getMetadata: () => info, createAdapter: vi.fn(), validate: vi.fn() });
+        vi.mocked(registry.getFactoryMetadata).mockReset().mockResolvedValue(info);
+        const start = sessionManager.startDebugging(session.id, 'test.py', [], {}, false, commands);
+        expect(sessionManager.targetChangeInFlight(session.id)).toBe(false);
+        const result = await start;
+        expect(result.data?.warning ?? '').not.toContain('chose the launch target');
+        expect(sessionManager.getSession(session.id)!.run.targetLocality).toBeUndefined();
+        expect(registry.getFactoryMetadata).toHaveBeenCalledWith('mock');
+      });
+
+      it.each([
+        ['defaults', commands, {}, {}, true],
+        ['DAP overrides defaults', commands, { processCreateCommands: [] }, {}, false],
+        ['DAP target', {}, target, {}, true],
+        ['adapter overrides DAP', {}, target, { targetCreateCommands: [] }, false],
+        ['adapter commands', {}, {}, commands, true],
+        ['ordinary hooks', {}, {}, { initCommands: ['opaque'], preRunCommands: ['opaque'] }, false]
+      ] as const)('%s determines the claim and replaces prior locality', async (_, defaults, dap, extras, changes) => {
+        const registry = dependencies.adapterRegistry;
+        const info = await registry.getFactoryMetadata('mock');
+        registry.getLoadedFactory = () => ({ getMetadata: () => info!, createAdapter: vi.fn(), validate: vi.fn() });
+        Object.assign(config.defaultDapLaunchArgs!, defaults);
+        const session = await sessionManager.createSession({ language: DebugLanguage.MOCK });
+        const run = sessionManager.getSession(session.id)!.run;
+        run.targetLocality = 'pid';
+        const started = sessionManager.startDebugging(session.id, 'test.py', [], { stopOnEntry: true, ...dap }, false, extras);
+        expect.soft(sessionManager.targetChangeInFlight(session.id)).toBe(changes);
+        expect((await started).success).toBe(true);
+        expect(sessionManager.targetChangeInFlight(session.id)).toBe(false);
+        expect(run.targetLocality).toBe(changes ? 'unknown' : undefined);
+      });
+
+      it.each([
+        [[], false],
+        [['chooseTarget'], true]
+      ] as const)('uses the loaded factory declaration %j before yielding', async (keys, changes) => {
+        const session = await sessionManager.createSession({ language: DebugLanguage.MOCK });
+        const registry = dependencies.adapterRegistry;
+        const info = {
+          ...registry.getAdapterInfo('mock')!,
+          modes: { launch: true, attach: 'none' as const, launchTargetCommandKeys: keys }
+        };
+        registry.getLoadedFactory = () => ({ getMetadata: () => info, createAdapter: vi.fn(), validate: vi.fn() });
+        vi.mocked(registry.getFactoryMetadata).mockResolvedValue(info);
+        const extras = changes ? { chooseTarget: ['opaque'] } : commands;
+        const start = sessionManager.startDebugging(session.id, 'test.py', [], {}, false, extras);
+        expect.soft(sessionManager.targetChangeInFlight(session.id)).toBe(changes);
+        expect((await start).success).toBe(true);
+        expect(sessionManager.getSession(session.id)!.run.targetLocality).toBe(changes ? 'unknown' : undefined);
+      });
+
+      it('replays command selection under the restart claim without reading host anchors', async () => {
+        const session = await sessionManager.createSession({ language: DebugLanguage.MOCK });
+        await sessionManager.setBreakpoint(session.id, {
+          file: 'test.py', line: 3, requestedLine: 3, anchor: { statement: 'total = sum(prices)' }
+        });
+        await sessionManager.startDebugging(session.id, 'test.py', [], {}, false, commands);
+        await terminate();
+        const run = sessionManager.getSession(session.id)!.run;
+        expect(run.targetLocality).toBe('unknown');
+        vi.mocked(dependencies.mockFileSystem.readFile).mockClear();
+        const replay = sessionManager.restartDebugging(session.id);
+        expect.soft(sessionManager.targetChangeInFlight(session.id)).toBe(true);
+        await vi.runAllTimersAsync();
+        const result = await replay;
+        expect(result.success).toBe(true);
+        expect(result.data?.warning).toContain('processCreateCommands chose the launch target');
+        expect.soft(run.targetLocality).toBe('unknown');
+        expect(dependencies.mockFileSystem.readFile).not.toHaveBeenCalledWith('test.py', 'utf8');
+        expect(sessionManager.targetChangeInFlight(session.id)).toBe(false);
+      });
+
+      it('preserves the run on preview and allows a launch with unreadable metadata', async () => {
+        const session = await sessionManager.createSession({ language: DebugLanguage.MOCK });
+        const run = sessionManager.getSession(session.id)!.run;
+        run.targetLocality = 'pid';
+        const preview = sessionManager.startDebugging(session.id, 'test.py', [], {}, true, commands);
+        expect.soft(sessionManager.targetChangeInFlight(session.id)).toBe(false);
+        await preview;
+        expect(run.targetLocality).toBe('pid');
+        expect(run.lastLaunch).toBeUndefined();
+        vi.mocked(dependencies.adapterRegistry.getFactoryMetadata).mockRejectedValue(new Error('unavailable'));
+        expect((await sessionManager.startDebugging(session.id, 'test.py', [], {}, false, commands)).success).toBe(true);
+        expect(run.targetLocality).toBe('unknown');
+      });
+    });
+
     it('replays local anchors under its own attach-shaped restart claim', async () => {
       vi.mocked(dependencies.adapterRegistry.getFactoryMetadata).mockResolvedValue({
         language: 'mock', displayName: 'Mock', version: '0.0.0', author: 'test', description: 'test',
@@ -159,7 +296,7 @@ describe('SessionManager - breakpoint addressing (#271)', () => {
         session.id, 'attach://remote', undefined, { request: 'attach', processId: 42 } as never
       );
       await vi.runAllTimersAsync();
-      expect(sessionManager.getSession(session.id)?.run.attachLocality).toBeUndefined();
+      expect(sessionManager.getSession(session.id)?.run.targetLocality).toBeUndefined();
       await terminate();
 
       // The host copy moved the statement: a host read would move the breakpoint to 5.
@@ -187,7 +324,7 @@ describe('SessionManager - breakpoint addressing (#271)', () => {
         { processCreateCommands: ['gdb-remote 127.0.0.1:1234'] }
       );
       await vi.runAllTimersAsync();
-      expect(sessionManager.getSession(session.id)?.run.attachLocality).toBe('unknown');
+      expect(sessionManager.getSession(session.id)?.run.targetLocality).toBe('unknown');
       await terminate();
 
       // The host copy moved the statement: a host read would move the breakpoint to 5.
@@ -200,7 +337,7 @@ describe('SessionManager - breakpoint addressing (#271)', () => {
       const [stored] = sessionManager.listBreakpoints(session.id);
       expect(stored.line).toBe(3);
       expect(stored.message).toBe(
-        `Anchor "total = sum(prices)" not re-resolved: the attach target's host is not known; breakpoint kept at line 3`
+        `Anchor "total = sum(prices)" not re-resolved: the target is not verified to be on this host; breakpoint kept at line 3`
       );
       const data = result.data as {
         anchorResolution?: { moved: unknown[]; stale: Array<Record<string, unknown>> };
@@ -209,11 +346,11 @@ describe('SessionManager - breakpoint addressing (#271)', () => {
       expect(data.anchorResolution).toEqual({
         moved: [],
         stale: [expect.objectContaining({
-          line: 3, notReresolved: true, reason: "not re-resolved: the attach target's host is not known"
+          line: 3, notReresolved: true, reason: "not re-resolved: the target is not verified to be on this host"
         })]
       });
       expect(data.warning).toContain(
-        "1 statement anchor(s) not re-resolved: the attach target's host is not known, so the file on this host was not read; " +
+        "1 statement anchor(s) not re-resolved: the target is not verified to be on this host, so the file on this host was not read; " +
         'those breakpoints kept their previous lines (see anchorResolution.stale).'
       );
       expect(dependencies.mockProxyManager.startCalls.at(-1)?.initialBreakpoints).toEqual([
@@ -222,9 +359,9 @@ describe('SessionManager - breakpoint addressing (#271)', () => {
     });
 
     it.each([
-      [{ attachMode: true, attachLocality: 'remote' as const }, "not re-resolved: this is a remote attach, and the file on this host may differ from the target's source"],
-      [{ attachMode: true, attachLocality: 'unknown' as const }, "not re-resolved: the attach target's host is not known"],
-      [{ attachMode: true }, "not re-resolved: the attach target's host is not known"]
+      [{ attachMode: true, targetLocality: 'remote' as const }, "not re-resolved: this is a remote attach, and the file on this host may differ from the target's source"],
+      [{ attachMode: true, targetLocality: 'unknown' as const }, "not re-resolved: the target is not verified to be on this host"],
+      [{ attachMode: true }, "not re-resolved: the target is not verified to be on this host"]
     ])('reresolveAnchors reads no host file for the run %j, for any adapter (#1654)', async (run, reason) => {
       const readFile = vi.fn();
       const bp = { id: 'bp-1', file: '/src/a.py', line: 3, verified: false, anchor: { statement: 'x = 1' } };
@@ -242,8 +379,8 @@ describe('SessionManager - breakpoint addressing (#271)', () => {
 
     it.each([
       [{}],
-      [{ attachMode: true, attachLocality: 'pid' as const }],
-      [{ attachMode: true, attachLocality: 'loopback' as const }]
+      [{ attachMode: true, targetLocality: 'pid' as const }],
+      [{ attachMode: true, targetLocality: 'loopback' as const }]
     ])('reresolveAnchors still reads the host file for the local run %j', async (run) => {
       const readFile = vi.fn().mockResolvedValue('y = 0\nx = 1\n');
       const bp = { id: 'bp-1', file: '/src/a.py', line: 3, verified: false, anchor: { statement: 'x = 1' } };

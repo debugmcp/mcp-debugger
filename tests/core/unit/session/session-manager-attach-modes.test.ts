@@ -286,7 +286,7 @@ describe('SessionManagerOperations attach modes', () => {
       }));
       const result = await operations.attachToProcess(mockSession.id, { ...outer, adapterConfig, stopOnEntry: false });
       expect(result.data?.message).toBe('Attached to process' + suffix);
-      if (suffix.includes('remote.example')) expect(mockSession.run.attachLocality).toBe('remote');
+      if (suffix.includes('remote.example')) expect(mockSession.run.targetLocality).toBe('remote');
     });
   });
 
@@ -309,7 +309,7 @@ describe('SessionManagerOperations attach modes', () => {
     });
     expect(result.success, result.error).toBe(true);
     expect(result.data?.message).toContain('remote.example:5678');
-    expect(mockSession.run.attachLocality).toBe('remote');
+    expect(mockSession.run.targetLocality).toBe('remote');
   });
 
   it('keeps an ignored nested processId out of a Python port attach (#1656)', async () => {
@@ -320,7 +320,7 @@ describe('SessionManagerOperations attach modes', () => {
     });
     expect(result.success, result.error).toBe(true);
     expect(result.data?.warning).toContain('the python attach request were ignored: processId');
-    expect(mockSession.run.attachLocality).toBe('loopback');
+    expect(mockSession.run.targetLocality).toBe('loopback');
     expect(mockProxyManager.start.mock.calls[0][0].launchConfig).not.toHaveProperty('processId');
   });
 
@@ -352,7 +352,7 @@ describe('SessionManagerOperations attach modes', () => {
     });
     expect(result.success, result.error).toBe(true);
     expect(result.data?.message).toBe('Attached to process PID 42');
-    expect(mockSession.run.attachLocality).toBe('pid');
+    expect(mockSession.run.targetLocality).toBe('pid');
     expect(mockProxyManager.start).toHaveBeenCalledWith(expect.objectContaining({
       launchConfig: expect.objectContaining({ [key]: 42 })
     }));
@@ -396,7 +396,7 @@ describe('SessionManagerOperations attach modes', () => {
       });
       expect(result.success, result.error).toBe(true);
       expect(result.data?.message).toBe('Attached to process PID 42');
-      expect(mockSession.run.attachLocality).toBe('pid');
+      expect(mockSession.run.targetLocality).toBe('pid');
       expect(mockProxyManager.start).toHaveBeenCalledWith(expect.objectContaining({
         launchConfig: expect.objectContaining({ pid: 42 })
       }));
@@ -447,7 +447,7 @@ describe('SessionManagerOperations attach modes', () => {
       expect(result.data?.message).toBe('Attached to the target chosen by processCreateCommands');
       expect(result.data?.warning).toBe(chosen);
       expect(result.data?.warning).not.toContain('gdb-remote');
-      expect(mockSession.run.attachLocality).toBe('unknown');
+      expect(mockSession.run.targetLocality).toBe('unknown');
       const run = runFactsOf(mockSession, () => undefined);
       expect(run).toMatchObject({ attached: true, targetLocality: 'unknown' });
       expect(isForeignAttach(run)).toBe(true);
@@ -464,7 +464,7 @@ describe('SessionManagerOperations attach modes', () => {
       });
       expect(result.success, result.error).toBe(true);
       expect(result.data?.message).toBe('Attached to the target chosen by processCreateCommands');
-      expect(mockSession.run.attachLocality).toBe('unknown');
+      expect(mockSession.run.targetLocality).toBe('unknown');
     });
 
     it.each([
@@ -477,7 +477,7 @@ describe('SessionManagerOperations attach modes', () => {
       expect(result.success, result.error).toBe(true);
       expect(result.data?.message).toBe('Attached to process PID 42');
       expect(result.data?.warning).toBeUndefined();
-      expect(mockSession.run.attachLocality).toBe('pid');
+      expect(mockSession.run.targetLocality).toBe('pid');
     });
 
     async function startAttachShaped(dapExtras: Record<string, unknown>, adapterLaunchConfig: Record<string, unknown> | undefined) {
@@ -502,7 +502,7 @@ describe('SessionManagerOperations attach modes', () => {
       ['an empty list', {}, { processCreateCommands: [] }, false],
       ['no key', {}, {}, false]
     ])('a start_debugging attach with the key in %s', async (_, dapExtras, adapterLaunchConfig, chosenByCommands) => {
-      mockSession.run.attachLocality = 'pid';
+      mockSession.run.targetLocality = 'pid';
       // Already while the adapter is acquired, as attach_to_process records it (#1623).
       let duringAcquisition: ReturnType<typeof runFactsOf> | undefined;
       vi.mocked(mockDependencies.adapterRegistry.create).mockImplementation(async () => {
@@ -515,11 +515,11 @@ describe('SessionManagerOperations attach modes', () => {
       expect(isForeignAttach(duringAcquisition!)).toBe(chosenByCommands);
       expect(isForeignAttach(run)).toBe(chosenByCommands);
       if (chosenByCommands) {
-        expect(mockSession.run.attachLocality).toBe('unknown');
+        expect(mockSession.run.targetLocality).toBe('unknown');
         expect(result.data?.warning).toContain(chosen);
       } else {
         // An ordinary direct start ends as it always has: no locality, no sentence.
-        expect(mockSession.run.attachLocality).toBeUndefined();
+        expect(mockSession.run.targetLocality).toBeUndefined();
         expect(result.data?.warning ?? '').not.toContain('chose the attach target');
       }
     });
@@ -545,17 +545,17 @@ describe('SessionManagerOperations attach modes', () => {
         expect(mockDependencies.adapterRegistry.getFactoryMetadata).toHaveBeenCalledTimes(2);
         expect(mockSessionStore.updateState).not.toHaveBeenCalled();
         expect(mockDependencies.adapterRegistry.create).not.toHaveBeenCalled();
-        expect(mockSession.run.attachLocality).toBeUndefined();
+        expect(mockSession.run.targetLocality).toBeUndefined();
       });
 
       it('refuses an attach-shaped start_debugging the same way, and gives the locality back', async () => {
         vi.mocked(mockDependencies.adapterRegistry.getFactoryMetadata).mockRejectedValue(new Error('load failed'));
-        mockSession.run.attachLocality = 'pid';
+        mockSession.run.targetLocality = 'pid';
         const result = await startAttachShaped({}, { processCreateCommands: commands });
         expect(result).toEqual({ success: false, state: SessionState.CREATED, error: refusal });
         expect(mockSessionStore.updateState).not.toHaveBeenCalled();
         expect(mockDependencies.adapterRegistry.create).not.toHaveBeenCalled();
-        expect(mockSession.run.attachLocality).toBe('pid');
+        expect(mockSession.run.targetLocality).toBe('pid');
       });
 
       it('goes ahead on a retry that reads the declaration', async () => {
@@ -567,7 +567,7 @@ describe('SessionManagerOperations attach modes', () => {
         });
         expect(result.success, result.error).toBe(true);
         expect(result.data?.message).toBe('Attached to the target chosen by processCreateCommands');
-        expect(mockSession.run.attachLocality).toBe('unknown');
+        expect(mockSession.run.targetLocality).toBe('unknown');
       });
     });
   });
@@ -591,7 +591,7 @@ describe('SessionManagerOperations attach modes', () => {
     });
     expect(result.success, result.error).toBe(true);
     expect(result.data?.message).toBe('Attached to the target chosen by processCreateCommands');
-    expect(mockSession.run.attachLocality).toBe('unknown');
+    expect(mockSession.run.targetLocality).toBe('unknown');
   });
 
   describe.each([
@@ -616,7 +616,7 @@ describe('SessionManagerOperations attach modes', () => {
       const expected = host ?? '127.0.0.1';
       expect(result.success, result.error).toBe(true);
       expect(result.data?.message).toBe('Attached to process at ' + expected + ':5005');
-      expect(mockSession.run.attachLocality).toBe(host ? 'remote' : 'loopback');
+      expect(mockSession.run.targetLocality).toBe(host ? 'remote' : 'loopback');
       expect(mockProxyManager.start).toHaveBeenCalledWith(expect.objectContaining({
         launchConfig: expect.objectContaining({ host: expected })
       }));
@@ -655,7 +655,7 @@ describe('SessionManagerOperations attach modes', () => {
       });
       expect(result.success, result.error).toBe(true);
       expect(result.data?.message).toBe('Attached to process at remote.example:5005');
-      expect(mockSession.run.attachLocality).toBe('remote');
+      expect(mockSession.run.targetLocality).toBe('remote');
       expect(mockProxyManager.start).toHaveBeenCalledWith(expect.objectContaining({
         launchConfig: expect.objectContaining({ host: target })
       }));
@@ -683,7 +683,7 @@ describe('SessionManagerOperations attach modes', () => {
     it('defaults to loopback without a host', async () => {
       const result = await operations.attachToProcess(mockSession.id, { port: 5005, stopOnEntry: false });
       expect(result.data?.message).toBe('Attached to process at 127.0.0.1:5005');
-      expect(mockSession.run.attachLocality).toBe('loopback');
+      expect(mockSession.run.targetLocality).toBe('loopback');
     });
   });
 
@@ -696,7 +696,7 @@ describe('SessionManagerOperations attach modes', () => {
     );
     const result = await operations.attachToProcess(mockSession.id, { port: 5005, stopOnEntry: false });
     expect(result.data?.message).toBe('Attached to process at remote.example:5005');
-    expect(mockSession.run.attachLocality).toBe('remote');
+    expect(mockSession.run.targetLocality).toBe('remote');
   });
 
   it('keeps a remote Dart VM foreign throughout proxy startup (#1623)', async () => {
@@ -733,7 +733,7 @@ describe('SessionManagerOperations attach modes', () => {
     ['verification', 'remote']
   ])('keeps this attempt’s locality when %s fails after a PID attach (#1623)', async (stage, expected) => {
     mockSession.run.attachMode = true;
-    mockSession.run.attachLocality = 'pid';
+    mockSession.run.targetLocality = 'pid';
     const failure = new Error('startup failed');
     if (stage === 'acquire') {
       vi.mocked(mockDependencies.adapterRegistry.create).mockRejectedValue(failure);
@@ -801,7 +801,7 @@ describe('SessionManagerOperations attach modes', () => {
     );
     const result = await operations.attachToProcess(mockSession.id, { port: 5005, stopOnEntry: false });
     expect(result.data?.message).toBe('Attached to process on port 5005');
-    expect(mockSession.run.attachLocality).toBe('unknown');
+    expect(mockSession.run.targetLocality).toBe('unknown');
   });
 
   it('treats an attached target of unknown locality as foreign', () => {
@@ -1013,7 +1013,7 @@ describe('SessionManagerOperations attach modes', () => {
       ['unknown', { port: 12345 }, portOnly],
       ['loopback', { host: '[::1]', port: 12345 }, portOnly],
       ['remote', { host: '10.0.0.5', port: 12345 }, portOnly]
-    ] as const)('records attachLocality %s on the session as the attach starts', async (locality, request, metadata) => {
+    ] as const)('records targetLocality %s on the session as the attach starts', async (locality, request, metadata) => {
       vi.mocked(mockDependencies.adapterRegistry.getFactoryMetadata).mockResolvedValue(metadata);
       const adapterStub = makeDirectConnectRubyAdapter({
         transform: (cfg) => ({ request: 'attach', pid: cfg.processId, host: cfg.host, port: cfg.port })

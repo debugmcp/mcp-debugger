@@ -44,6 +44,7 @@ export class CobolAdapterFactory implements IAdapterFactory {
         attachAliases: { pid: 'processId' },
         // The shim forwards CodeLLDB's processCreateCommands unchanged, and
         // CodeLLDB runs them instead of attaching to the PID (issue #1654).
+        launchTargetCommandKeys: ['processCreateCommands', 'targetCreateCommands'],
         attachTargetCommandKeys: ['processCreateCommands'],
         attachHints: {
           port: 'CodeLLDB attaches to a local process by PID; pass the PID of the running COBOL program'

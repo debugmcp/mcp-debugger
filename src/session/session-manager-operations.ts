@@ -255,7 +255,7 @@ export abstract class SessionManagerOperations extends SessionManagerData {
 
   /**
    * Whether a call that may change the target of `sessionId`'s tree holds its
-   * claim (issue #1654): an attach, or an attach-shaped start or restart.
+   * claim (issue #1654): an attach or a start/restart that may select a different target.
    * Claims are taken on roots only (a child is refused by name), so a child
    * reads its root's.
    */

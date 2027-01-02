@@ -65,6 +65,9 @@ export interface IAdapterRegistry {
    */
   listAvailableAdapters(): Promise<AdapterManifestEntry[]>;
 
+  /** Synchronous lookup for a pre-await launch claim. Never loads a factory. */
+  getLoadedFactory?(language: string): IAdapterFactory | undefined;
+
   /**
    * Get the factory for a language, dynamically loading it when enabled.
    * Returns undefined when no factory can be produced (never throws) — use
@@ -240,6 +243,12 @@ export interface AdapterModes {
    * none.
    */
   attachTargetCommandKeys?: readonly string[];
+  /**
+   * Command lists forwarded on launch that can select the target (#1667).
+   * Exclude initCommands, preRunCommands, postRunCommands and exitCommands:
+   * ordinary local launches use those hooks without delegating target choice.
+   */
+  launchTargetCommandKeys?: readonly string[];
 
   /**
    * One-line remedies the core quotes when a request uses a top-level form

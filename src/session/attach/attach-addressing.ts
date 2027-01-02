@@ -205,7 +205,7 @@ function givenCommands(value: unknown): boolean {
  * own adapterConfig key wins, whatever it holds, exactly as the merge lets it.
  * Undefined when there are none.
  */
-function targetCommandKeysGiven(
+export function targetCommandKeysGiven(
   topLevel: object | undefined,
   adapterConfig: Record<string, unknown>,
   keys: readonly string[] | undefined

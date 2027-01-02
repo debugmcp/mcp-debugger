@@ -187,7 +187,7 @@ export class AttachController {
       );
     }
     const processId = verdict.resolvedProcessId;
-    const attachLocality = verdict.locality;
+    const targetLocality = verdict.locality;
     // Commands under adapterConfig chose the target (issue #1654): the PID is
     // not what the engine attaches to, and no endpoint of this request is.
     const targetChosenBy = verdict.targetChosenBy;
@@ -215,7 +215,7 @@ export class AttachController {
     session.run.attachMode = true;
     // A breakpoint can arrive during adapter acquisition. A bare port does
     // not establish loopback until the transform tells us what it dials.
-    session.run.attachLocality = portAttach ? 'unknown' : attachLocality;
+    session.run.targetLocality = portAttach ? 'unknown' : targetLocality;
     this.ctx.updateSession(sessionId, {
       sessionLifecycle: SessionLifecycleState.ACTIVE,
     });
@@ -270,7 +270,7 @@ export class AttachController {
           const uri = parseAttachUri(attachAliasValue(config, aliases, 'uri'));
           if (!portAttach && !uri?.hostname) return;
           const host = attachPortHost(attachConfig, config, aliases);
-          session.run.attachLocality = host
+          session.run.targetLocality = host
             ? isLoopbackHost(host) ? 'loopback' : 'remote'
             : 'unknown';
         }
@@ -857,7 +857,7 @@ export class AttachController {
     }
 
     const detachNote = session.run.attachMode === true && session.run.childDebuggingOptedOut === undefined &&
-      (session.run.attachLocality === 'pid' || session.run.attachLocality === 'loopback')
+      (session.run.targetLocality === 'pid' || session.run.targetLocality === 'loopback')
       ? this.ctx.selectPolicy(session.language).childAdoption?.attachLeavesTargetChanged
       : undefined;
     let resumedBeforeDetach: boolean | undefined;

@@ -98,9 +98,7 @@ interface PendingAnchorMove {
  * Records removed or replaced while file reads are pending are discarded
  * before collision resolution and mutation.
  *
- * When the run's target is not verified local — a remote attach, one whose
- * host is not known, for any adapter and any reason (issue #1654) — the file
- * on this host is not the target's source, so it is not read: every anchored
+ * When the target is not verified to be on this host, skip the host file: every anchored
  * breakpoint keeps its line and is reported in `stale` with `notReresolved`
  * and the same words set_breakpoint uses for that target.
  *

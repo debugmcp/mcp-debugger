@@ -316,6 +316,7 @@ describe('AdapterRegistry', () => {
       const factory = createFactory();
       await registry.register('mock', factory as any);
 
+      expect(registry.getLoadedFactory('mock')).toBe(factory);
       await expect(registry.getFactory('mock')).resolves.toBe(factory);
       await expect(registry.getFactoryResult('mock')).resolves.toEqual({ factory });
     });
@@ -328,6 +329,7 @@ describe('AdapterRegistry', () => {
         loadAdapter: vi.fn()
       });
 
+      expect(registry.getLoadedFactory('python')).toBe(cached);
       await expect(registry.getFactory('python')).resolves.toBe(cached);
       await expect(registry.getFactoryResult('python')).resolves.toEqual({ factory: cached });
     });

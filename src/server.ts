@@ -449,7 +449,7 @@ export class DebugMcpServer implements ToolContext {
 
   /**
    * Resolve a breakpoint file argument the same way for every breakpoint
-   * tool: Java FQCNs and attach-session paths pass through verbatim; host
+   * tool: Java FQCNs and unverified target paths pass through verbatim; host
    * paths are resolved (and container-translated) via the file checker so
    * they string-match the effective paths stored on the session.
    * With requireExists, a missing file throws (set_breakpoint's behavior);
@@ -463,7 +463,7 @@ export class DebugMcpServer implements ToolContext {
   ): Promise<{
     path: string;
     contentAddressable: boolean;
-    nonAddressableReason?: 'non-file-identifier' | 'attach';
+    nonAddressableReason?: 'non-file-identifier' | 'target-path';
     locality?: RunFacts['targetLocality'];
     detail?: string;
   }> {
@@ -474,21 +474,13 @@ export class DebugMcpServer implements ToolContext {
       return { path: file, contentAddressable: false, nonAddressableReason: 'non-file-identifier' };
     }
 
-    // Attach sessions may debug a target on a remote filesystem (container,
-    // pod, another machine); host-side existence checks don't apply. Pass the
-    // path through as-is — the debugger knows its own filesystem best.
-    // A local attach — by processId, or to a loopback endpoint (issue #903) —
-    // is the exception: its debuggee runs on this host, so a file that exists
-    // here is the debuggee's own source and content addressing is honest
-    // (issue #899). A local attach whose file is not on this host (a stripped
-    // binary's build tree, say) still passes through, carrying the checker's
-    // own reason when it has one (a relative path in host mode) so the refusal
-    // never claims a file is absent that was never looked for.
+    // Pass unverified targets their own paths. A local attach also accepts
+    // paths unavailable here, such as a stripped binary's build tree.
     const { check: fileCheck, attached, locality } = await this.targetSourceFor(sessionId).breakpointFile(file);
     if (!fileCheck || (attached && !fileCheck.exists)) {
       this.logger.info(`[DebugMcpServer.resolveBreakpointFile] Host file unavailable for ${file}`);
       return {
-        path: file, contentAddressable: false, nonAddressableReason: 'attach',
+        path: file, contentAddressable: false, nonAddressableReason: 'target-path',
         locality, ...(fileCheck?.errorMessage ? { detail: fileCheck.errorMessage } : {})
       };
     }
@@ -559,8 +551,8 @@ export class DebugMcpServer implements ToolContext {
     const mode = getBpAddressingMode(this.environment);
 
     const contentUncheckableSource = () => {
-      if (resolved.nonAddressableReason === 'attach') {
-        return { reason: 'attach' as const, locality: resolved.locality, file: req.file, detail: resolved.detail };
+      if (resolved.nonAddressableReason === 'target-path') {
+        return { reason: 'target-path' as const, locality: resolved.locality, file: req.file, detail: resolved.detail };
       }
       return { reason: 'non-file-identifier' as const, file: req.file };
     };
@@ -570,7 +562,7 @@ export class DebugMcpServer implements ToolContext {
     if (resolved.contentAddressable && (req.statement !== undefined || req.expectedContent !== undefined)) {
       const read = await this.targetSourceFor(req.sessionId).linesForAddressing(resolved.path);
       if (read === undefined) {
-        resolved = { path: req.file, contentAddressable: false, nonAddressableReason: 'attach', locality: 'unknown' };
+        resolved = { path: req.file, contentAddressable: false, nonAddressableReason: 'target-path', locality: 'unknown' };
       } else if (read === null) {
         throw new ProtocolError(
           ProtocolErrorCode.InvalidParams,

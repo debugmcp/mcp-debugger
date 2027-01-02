@@ -18,8 +18,10 @@
  * It touches nothing: no teardown of a live proxy, no state change, no
  * per-launch reset, no record on the session.
  */
+import { targetCommandKeysGiven } from '../attach/attach-addressing.js';
 import { endingFor } from '../endings/composer.js';
 import {
+  type AdapterMetadata,
   SessionState,
   SessionLifecycleState,
   sanitizePayloadForLogging,
@@ -62,7 +64,7 @@ import {
 import { waitForLaunchReadiness } from './launch-readiness.js';
 import { describeLaunchArming, recordExceptionArming, supportedExceptionModes } from './launch-arming.js';
 import { runFactsOf } from '../run-facts.js';
-import type { AdapterPreparationOutcome, DirectAttachAddress, ProxyLauncher } from './proxy-launcher.js';
+import { mergeLaunchArguments, type AdapterPreparationOutcome, type DirectAttachAddress, type ProxyLauncher } from './proxy-launcher.js';
 import { describeLaunchTarget, describeSpawnCommand } from './spawn-command.js';
 import { classifyTestRunner, TEST_RUNNER_KEY } from './test-runner-gate.js';
 import type { InFlightGuard } from '../in-flight-guard.js';
@@ -244,6 +246,35 @@ export class DebugLauncher {
     private readonly inFlight: InFlightGuard
   ) {}
 
+  /** The proxy merges adapter extras last, including an explicit empty list. */
+  private launchCommands(
+    dapLaunchArgs: Partial<CustomLaunchRequestArguments> | undefined,
+    adapterLaunchConfig: Record<string, unknown> | undefined,
+    metadata: AdapterMetadata
+  ): readonly string[] | undefined {
+    const { effectiveLaunchArgs, adapterExtras } = mergeLaunchArguments(
+      this.ctx.defaultDapLaunchArgs, dapLaunchArgs, adapterLaunchConfig
+    );
+    return targetCommandKeysGiven(effectiveLaunchArgs, adapterExtras, metadata.modes?.launchTargetCommandKeys);
+  }
+
+  /** The guard must decide synchronously, even before a factory has loaded. */
+  private changesTarget(
+    session: ManagedSession,
+    dapLaunchArgs?: Partial<CustomLaunchRequestArguments>,
+    adapterLaunchConfig?: Record<string, unknown>
+  ): boolean {
+    if (isAttachShapedArgs(dapLaunchArgs)) return true;
+    // Without a loaded factory we cannot know which arguments select a
+    // target. Protect concurrent readers until the awaited lookup settles.
+    try {
+      const metadata = this.ctx.adapterRegistry.getLoadedFactory?.(session.language)?.getMetadata();
+      return !metadata || !!this.launchCommands(dapLaunchArgs, adapterLaunchConfig, metadata);
+    } catch {
+      return true;
+    }
+  }
+
   /**
    * Start a launch, or answer a dry run (issue #812). Claims the session for
    * the whole call (issue #711): a concurrent start_debugging,
@@ -273,9 +304,7 @@ export class DebugLauncher {
         adapterLaunchConfig,
         breakOnExceptions
       ),
-      // An attach-shaped start may change the session's target (issue #1654);
-      // an ordinary launch does not, and keeps its local checks (issue #851).
-      () => isAttachShapedArgs(dapLaunchArgs)
+      session => !dryRunSpawn && this.changesTarget(session, dapLaunchArgs, adapterLaunchConfig)
     );
   }
 
@@ -455,6 +484,23 @@ export class DebugLauncher {
     );
     const attachShaped = isAttachShapedArgs(dapLaunchArgs);
 
+    const realLaunch = !attachShaped && !dryRunSpawn;
+    const needsRunner = adapterLaunchConfig?.[TEST_RUNNER_KEY] !== undefined || adapterLaunchConfig?.testTarget !== undefined;
+    let factoryMeta: AdapterMetadata | undefined;
+    if (realLaunch || needsRunner) {
+      try {
+        factoryMeta = await this.ctx.adapterRegistry.getFactoryMetadata(session.language);
+      } catch {
+        // A failed lookup leaves the target unverified without refusing a launch.
+      }
+    }
+    const selectedBy = realLaunch && factoryMeta
+      ? this.launchCommands(dapLaunchArgs, adapterLaunchConfig, factoryMeta)
+      : undefined;
+    const unknownTarget = realLaunch && (!factoryMeta || !!selectedBy);
+    if (realLaunch) this.inFlight.setLaunchTargetChange(sessionId, unknownTarget);
+    const targetNote = selectedBy && ErrorMessages.launchTargetChosenByCommands(selectedBy);
+
     // Fail fast when the adapter is known-unavailable (issue #360): consult
     // the same toolchain probe list_supported_languages reports, BEFORE any
     // state mutation or proxy teardown, so the caller gets the real reason
@@ -475,9 +521,8 @@ export class DebugLauncher {
     // factory does not declare is refused here — by name, with the runners it
     // does take — before any state changes and before the dry run, so the
     // session stays usable and a dry run of a bad preset says why.
-    if (adapterLaunchConfig?.[TEST_RUNNER_KEY] !== undefined || adapterLaunchConfig?.testTarget !== undefined) {
+    if (needsRunner) {
       if (typeof this.ctx.adapterRegistry.getFactoryMetadata === 'function') {
-        const factoryMeta = await this.ctx.adapterRegistry.getFactoryMetadata(session.language).catch(() => undefined);
         const verdict = classifyTestRunner(session.language, adapterLaunchConfig, factoryMeta?.modes);
         if (!verdict.ok) {
           this.ctx.logger.warn(`[SessionManager] ${verdict.error}`);
@@ -535,10 +580,7 @@ export class DebugLauncher {
     // attachMode is cleared: a launch supersedes any prior attach, and a
     // sticky flag would wrongly refuse restart_debugging forever (#238).
     session.run.attachMode = false;
-    // Final for this start, with no await since the state changed: a direct
-    // attach whose target a command list chose is not local by its PID (issue
-    // #1654); every other start records none, as before.
-    session.run.attachLocality = directAttach?.targetChosenBy ? 'unknown' : undefined;
+    session.run.targetLocality = unknownTarget || directAttach?.targetChosenBy ? 'unknown' : undefined;
     this.ctx.updateSession(sessionId, {
       sessionLifecycle: SessionLifecycleState.ACTIVE,
     });
@@ -764,7 +806,7 @@ export class DebugLauncher {
           success: false,
           state: SessionState.ERROR,
           error: errorMessage,
-          ...failureData(diagnosticData, launchWarnings(session, noDebugFailureNote))
+          ...failureData(diagnosticData, launchWarnings(session, noDebugFailureNote, targetNote))
         };
       }
 
@@ -877,7 +919,7 @@ export class DebugLauncher {
       // arriving after this return still lands in the output buffer as an
       // attributed [mcp-debugger] Warning entry.
       const launchWarning = launchWarnings(
-        finalSession, noDebugNote, withheldWarning, fnBpWarning, logpointWarning, unboundAtExitWarning, ...resync.warnings
+        finalSession, noDebugNote, targetNote, withheldWarning, fnBpWarning, logpointWarning, unboundAtExitWarning, ...resync.warnings
       );
 
       this.ctx.logger.info(
@@ -986,7 +1028,7 @@ export class DebugLauncher {
           state: SessionState.STOPPED,
           errorType,
           errorCode,
-          ...failureData(diagnosticData, launchWarnings(session, noDebugFailureNote))
+          ...failureData(diagnosticData, launchWarnings(session, noDebugFailureNote, targetNote))
         };
       }
 
@@ -1015,7 +1057,7 @@ export class DebugLauncher {
         const behavior = (toolchainValidation.behavior ?? 'warn').toLowerCase();
         const canContinue = behavior !== 'error';
         const updatedSession = this.ctx.getSession(sessionId);
-        const warning = launchWarnings(session, noDebugFailureNote);
+        const warning = launchWarnings(session, noDebugFailureNote, targetNote);
         return {
           success: false,
           error: 'MSVC_TOOLCHAIN_DETECTED',
@@ -1037,7 +1079,7 @@ export class DebugLauncher {
         state: session.state,
         errorType,
         errorCode,
-        ...failureData(diagnosticData, launchWarnings(session, noDebugFailureNote))
+        ...failureData(diagnosticData, launchWarnings(session, noDebugFailureNote, targetNote))
       };
     }
   }
@@ -1068,10 +1110,10 @@ export class DebugLauncher {
     // after the attach's first awaits).
     return this.inFlight.run(sessionId, 'restart', 'restart_debugging', this.ctx, () =>
       this.restart(this.ctx.getSession(sessionId)),
-      // A restart replays the last start: attach-shaped, it may change the
-      // target too (issue #1654); a launch's, or an adapter's own restart of
-      // an attach, does not.
-      (session) => session.run.attachMode !== true && isAttachShapedArgs(session.run.lastLaunch?.dapLaunchArgs)
+      session => {
+        const spec = session.run.lastLaunch;
+        return !session.run.attachMode && !!spec && this.changesTarget(session, spec.dapLaunchArgs, spec.adapterLaunchConfig);
+      }
     );
   }
 

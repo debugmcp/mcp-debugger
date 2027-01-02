@@ -36,7 +36,8 @@
  * it has answered the ending still refuses the next launch-shaped call.
  *
  * A claim also says whether the call may change what the session's target is
- * (issue #1654): an attach, or a start whose arguments are attach-shaped. Until
+ * (issue #1654): an attach, an attach-shaped start, or a launch or replay
+ * with commands that may select a target. Until
  * that call has resolved the target and recorded where it lives, the session's
  * recorded locality is the previous run's, and a reader that trusted it would
  * check a breakpoint against a file on this host that may not be the new
@@ -129,6 +130,14 @@ export class InFlightGuard {
   /** Whether the session's claim is held by a call that may change its target (issue #1654). */
   targetChangeInFlight(sessionId: string): boolean {
     return this.inFlight.get(sessionId)?.changesTarget === true;
+  }
+
+  /** Refine the launch owner's provisional verdict without releasing its exclusive claim. */
+  setLaunchTargetChange(sessionId: string, changesTarget: boolean): void {
+    const claim = this.inFlight.get(sessionId);
+    if (claim && (claim.operation === 'launch' || claim.operation === 'restart')) {
+      claim.changesTarget = changesTarget;
+    }
   }
 
   /**

@@ -27,7 +27,7 @@ type Handler = (request: unknown, callCtx?: unknown) => Promise<{ content: Array
 const FILE = '/src/app.py';
 const SOURCE = 'def f():\n    total = sum(prices)\n';
 const UNKNOWN_HOST_REFUSAL =
-  'statement addressing is not supported for an attach session whose target host is not known ' +
+  'statement addressing is not supported for a target that is not verified to be on this host ' +
   "(the debuggee's loaded source may differ from the file on the mcp-debugger host); " +
   'use line addressing (file and line, without statement) instead.';
 
@@ -134,13 +134,13 @@ describe('set_breakpoint while a call that may change the target is in flight (#
       const managed = core.sessionManager.getSession(session.id)!;
       // The previous run: a local PID attach, whose files are checked here.
       managed.run.attachMode = true;
-      managed.run.attachLocality = 'pid';
+      managed.run.targetLocality = 'pid';
       const stop = vi.spyOn(core.sessionManager as unknown as { stopProxyPreservingSession: () => Promise<number> }, 'stopProxyPreservingSession')
         .mockRejectedValueOnce(new Error('teardown failed'));
 
       await expect(startAttachShaped(session.id, withCommands)).rejects.toThrow('teardown failed');
       expect(stop).toHaveBeenCalled();
-      expect(managed.run).toMatchObject({ attachMode: true, attachLocality: 'pid' });
+      expect(managed.run).toMatchObject({ attachMode: true, targetLocality: 'pid' });
       expect(core.sessionManager.getSession(session.id)?.state).toBe(session.state);
       expect(await setStatementBreakpoint(session.id)).toMatchObject(CHECKED_HERE);
     });
@@ -149,7 +149,7 @@ describe('set_breakpoint while a call that may change the target is in flight (#
   describe('attach_to_process', () => {
     it.each([
       ['a session with no run', {}],
-      ['a session whose last run was a local PID attach', { attachMode: true, attachLocality: 'pid' as const }]
+      ['a session whose last run was a local PID attach', { attachMode: true, targetLocality: 'pid' as const }]
     ])('on %s: not checked while the attach reads the declaration', async (_, previous) => {
       const session = await core.sessionManager.createSession({ language: DebugLanguage.MOCK, executablePath: 'python' });
       Object.assign(core.sessionManager.getSession(session.id)!.run, previous);
@@ -220,14 +220,16 @@ describe('set_breakpoint while a call that may change the target is in flight (#
   });
 
   describe('an ordinary launch in flight (issue #851)', () => {
-    it('keeps its local checks while it awaits its port, and after', async () => {
+    it.each([{}, withCommands])('restores local checks before waiting for the port with %j', async extras => {
       const session = await core.sessionManager.createSession({ language: DebugLanguage.MOCK, executablePath: 'python' });
       const port = gate(12345);
       vi.mocked(dependencies.mockNetworkManager.findFreePort).mockImplementationOnce(port.wait);
-      const started = core.sessionManager.startDebugging(session.id, FILE);
+      const started = core.sessionManager.startDebugging(session.id, FILE, [], {}, false, extras);
+      expect.soft(core.sessionManager.targetChangeInFlight(session.id)).toBe(true);
       await vi.waitFor(() => expect(dependencies.mockNetworkManager.findFreePort).toHaveBeenCalled());
 
-      expect(await setStatementBreakpoint(session.id)).toMatchObject(CHECKED_HERE);
+      expect.soft(core.sessionManager.targetChangeInFlight(session.id)).toBe(false);
+      expect.soft(await setStatementBreakpoint(session.id)).toMatchObject(CHECKED_HERE);
       port.release();
       expect((await started).success).toBe(true);
       // Stored while the launch was starting, and kept for the launched run.

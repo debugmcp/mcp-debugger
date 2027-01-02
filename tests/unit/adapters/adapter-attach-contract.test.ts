@@ -144,6 +144,23 @@ describe('attach-addressing contract (issue #903)', () => {
       expect(modes?.attachTargetCommandKeys ?? []).toContain('processCreateCommands');
     });
 
+    it('declares exactly the target commands forwarded on launch to CodeLLDB', async () => {
+      const declared = modesOf(language)?.launchTargetCommandKeys ?? [];
+      const family = ['processCreateCommands', 'targetCreateCommands'];
+      const keys = new Set([...declared, ...(CODELLDB_LANGUAGES.has(language) ? family : [])]);
+      for (const key of keys) {
+        const adapter = FACTORIES[language]().createAdapter(createMockAdapterDependencies());
+        const config = { program: path.resolve(__dirname, '../../../package.json'), manifestDirs: ['.'], [key]: ['first', 'second'] };
+        const transformed = await adapter.transformLaunchConfig(config);
+        if (declared.includes(key)) {
+          expect(family).toContain(key);
+          expect(transformed[key]).toEqual(config[key]);
+        } else {
+          expect.soft(transformed, key).not.toHaveProperty(key);
+        }
+      }
+    });
+
     // Issue #985: the runners a `start_debugging { testRunner }` preset may name,
     // refused by the core before any state changes when undeclared.
     it('declares the pinned test-runner presets', () => {

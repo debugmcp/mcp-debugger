@@ -62,6 +62,7 @@ export class CppAdapterFactory implements IAdapterFactory {
         // (measured, issue #1654): the commands choose the target. With the PID
         // attach, initCommands still debugs the PID and targetCreateCommands is
         // refused by the engine, so neither is declared.
+        launchTargetCommandKeys: ['processCreateCommands', 'targetCreateCommands'],
         attachTargetCommandKeys: ['processCreateCommands'],
         attachHints: {
           port: 'CodeLLDB attaches to a local process by PID; for a gdbserver or other remote target pass ' +

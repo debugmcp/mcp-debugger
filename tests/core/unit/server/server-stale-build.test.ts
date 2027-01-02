@@ -205,7 +205,7 @@ describe('set_breakpoint stale-build warning (#938)', () => {
 
       files[DLL].mtimeMs = 10_000;
       mockSessionManager.getSession.mockReturnValue({
-        id: 'test-session', sessionLifecycle: 'active', run: { attachMode: true, attachLocality: 'pid', transformedLaunch: launched }
+        id: 'test-session', sessionLifecycle: 'active', run: { attachMode: true, targetLocality: 'pid', transformedLaunch: launched }
       });
       expect((await setBreakpoint(CS, {})).warning ?? '').not.toMatch(/may be stale/);
     });

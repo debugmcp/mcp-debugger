@@ -1,11 +1,11 @@
 /**
  * Breakpoint content addressing on live debugpy attach sessions (issue #1326):
  *
- * - Local attach (`host: "127.0.0.1"` -> `attachLocality: 'loopback'`):
+ * - Local attach (`host: "127.0.0.1"` -> `targetLocality: 'loopback'`):
  *   both `line` + `expectedContent` and `statement` check/resolve against the
  *   host file and bind on debugpy.
  * - Remote attach (`host: "localhost."` -> `isLoopbackHost("localhost.") === false`
- *   so `attachLocality: 'remote'`, while OS loopback resolution connects to the
+ *   so `targetLocality: 'remote'`, while OS loopback resolution connects to the
  *   local `127.0.0.1` listener on one machine; skipped if the runner's resolver
  *   does not map `localhost.` to IPv4 loopback):
  *   1. `line` + `expectedContent` requests the breakpoint at `file:line` in one

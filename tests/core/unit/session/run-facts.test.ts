@@ -66,7 +66,7 @@ describe('runFactsOf', () => {
   });
 
   it("gives a child its root's attach: attached, where the target lives, and no launch", () => {
-    const attachRoot = session({ id: 'root', run: { attachMode: true, attachLocality: 'remote', transformedLaunch: launched, lastLaunch: request }, logDir });
+    const attachRoot = session({ id: 'root', run: { attachMode: true, targetLocality: 'remote', transformedLaunch: launched, lastLaunch: request }, logDir });
     const attached = session({ id: 'child', parentSessionId: 'root', logDir, run: attachRoot.run });
     const facts = runFactsOf(attached, tree(attachRoot, attached));
     expect(facts.attached).toBe(true);

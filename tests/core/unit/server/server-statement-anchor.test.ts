@@ -332,7 +332,7 @@ describe('set_breakpoint statement anchors (#271)', () => {
     expect(content).toEqual({
       success: false,
       error:
-        "statement addressing is not supported for an attach session whose target host is not known " +
+        "statement addressing is not supported for a target that is not verified to be on this host " +
         "(the debuggee's loaded source may differ from the file on the mcp-debugger host); " +
         'use line addressing (file and line, without statement) instead.',
       state: 'paused'
@@ -356,12 +356,12 @@ describe('set_breakpoint statement anchors (#271)', () => {
     expect(content.line).toBe(6);
     expect(content.verified).toBe(false);
     expect(content.warning).toBe(
-      "expectedContent was not checked: the attach target's host is not known. " +
+      "expectedContent was not checked: the target is not verified to be on this host. " +
       'The breakpoint was requested at /path/to/test.py:6 by line addressing; ' +
       'verified, line, boundFile, boundLine and message say whether and where it is bound.'
     );
     expect(content.note).toBe(
-      "content and context omitted: the target host of this attach is not known, so the host file may not be the debuggee's source"
+      "content and context omitted: the target is not verified to be on this host, so the host file may not be the debuggee's source"
     );
     expect(mockSessionManager.setBreakpoint).toHaveBeenCalledWith(
       'test-session',
@@ -375,12 +375,12 @@ describe('set_breakpoint statement anchors (#271)', () => {
       'The breakpoint was requested at /path/to/test.py:6 by line addressing; ' +
       'verified, line, boundFile, boundLine and message say whether and where it is bound.';
 
-    function attachSession(attachLocality: 'pid' | 'loopback' | 'remote' | 'unknown', state = 'paused'): void {
+    function attachSession(targetLocality: 'pid' | 'loopback' | 'remote' | 'unknown', state = 'paused'): void {
       mockSessionManager.getSession.mockReturnValue({
         id: 'test-session',
         state,
         sessionLifecycle: 'active',
-        run: { attachMode: true, attachLocality }
+        run: { attachMode: true, targetLocality }
       });
     }
 
@@ -402,9 +402,10 @@ describe('set_breakpoint statement anchors (#271)', () => {
     // a direct start_debugging attach (attachMode false) records the same
     // locality. Both are gated as a remote target is, though the file is here.
     describe.each([
-      ['attach_to_process', { attachMode: true, attachLocality: 'unknown' }],
-      ['a direct start_debugging attach', { programOwnership: 'borrowed', attachLocality: 'unknown' }]
-    ] as const)('an attach target chosen by a command list, through %s (#1654)', (_, run) => {
+      ['attach_to_process', { attachMode: true, targetLocality: 'unknown' }],
+      ['a launch', { programOwnership: 'owned', targetLocality: 'unknown' }],
+      ['a direct start_debugging attach', { programOwnership: 'borrowed', targetLocality: 'unknown' }]
+    ] as const)('a target chosen by a command list, through %s (#1654)', (_, run) => {
       function targetChosenByCommands(): void {
         mockSessionManager.getSession.mockReturnValue({ id: 'test-session', state: 'paused', sessionLifecycle: 'active', run });
         vi.mocked(mockDependencies.fileSystem.pathExists).mockResolvedValue(true);
@@ -420,7 +421,7 @@ describe('set_breakpoint statement anchors (#271)', () => {
         expect(content).toEqual({
           success: false,
           error:
-            "statement addressing is not supported for an attach session whose target host is not known " +
+            "statement addressing is not supported for a target that is not verified to be on this host " +
             "(the debuggee's loaded source may differ from the file on the mcp-debugger host); " +
             'use line addressing (file and line, without statement) instead.',
           state: 'paused'
@@ -440,12 +441,12 @@ describe('set_breakpoint statement anchors (#271)', () => {
           expect(answer.context).toBeUndefined();
         }
         expect(content.warning).toBe(
-          "expectedContent was not checked: the attach target's host is not known. " +
+          "expectedContent was not checked: the target is not verified to be on this host. " +
           'The breakpoint was requested at /path/to/test.py:6 by line addressing; ' +
           'verified, line, boundFile, boundLine and message say whether and where it is bound.'
         );
         expect(content.note).toBe(
-          "content and context omitted: the target host of this attach is not known, so the host file may not be the debuggee's source"
+          "content and context omitted: the target is not verified to be on this host, so the host file may not be the debuggee's source"
         );
       });
     });
@@ -759,7 +760,7 @@ describe('set_breakpoint statement anchors (#271)', () => {
     describe("a child of a remote attach debugs that attach's target (issues #1214, #1326)", () => {
       // The attach is the run's: adoption gives the child the record its root wrote.
       beforeEach(() => {
-        const run = { attachMode: true, attachLocality: 'remote' };
+        const run = { attachMode: true, targetLocality: 'remote' };
         const sessions: Record<string, Record<string, unknown>> = {
           'root-session': { id: 'root-session', state: 'running', sessionLifecycle: 'active', run },
           'test-session': { id: 'test-session', state: 'paused', sessionLifecycle: 'active', parentSessionId: 'root-session', run }

@@ -186,13 +186,9 @@ export interface Run {
   // the session; an attach (attach_to_process, or attach-shaped launch
   // arguments) borrows it and releases it. Undefined until a program started.
   programOwnership?: 'owned' | 'borrowed';
-  // Where that target lives (issue #903): 'pid' and 'loopback' are this host,
-  // so the host file is the debuggee's own source and content addressing is
-  // allowed (issue #899); cleared with attachMode by a launch. 'unknown' when
-  // a command list the factory declares chose the target (issue #1654), on
-  // attach_to_process and on a direct start_debugging attach, the one launch
-  // start that records it.
-  attachLocality?: AttachLocality;
+  // A plain launch clears locality. Commands that select the target on
+  // launch or attach leave its host unknown even when a PID was supplied.
+  targetLocality?: AttachLocality;
   // The most recent real launch, replayed by restart_debugging (issue #238).
   lastLaunch?: LastLaunchSpec;
   // The current launch as the adapter's transform handed it to the engine
