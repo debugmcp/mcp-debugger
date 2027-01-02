@@ -113,14 +113,14 @@ type AttachTargetLocality = 'pid' | 'loopback' | 'remote' | 'unknown' | undefine
 type ThreadsUnlistedReason = 'running' | 'unavailable';
 
 type ContentUncheckableSource =
-  | { reason: 'attach'; locality: AttachTargetLocality; file: string; detail?: string }
+  | { reason: 'target-path'; locality: AttachTargetLocality; file: string; detail?: string }
   | { reason: 'non-file-identifier'; file: string };
 
-/** Why the file on this host is not read as the target's source: a remote attach, or one whose host is not known. */
+/** Why the file on this host is not read as the target's source: a remote or unverified target. */
 function describeForeignTarget(locality: AttachTargetLocality): string {
   return locality === 'remote'
     ? `this is a remote attach, and the file on this host may differ from the target's source`
-    : `the attach target's host is not known`;
+    : `the target is not verified to be on this host`;
 }
 
 function describeUncheckedExpectedContentReason(source: ContentUncheckableSource): string {
@@ -133,7 +133,7 @@ function describeUncheckedExpectedContentReason(source: ContentUncheckableSource
   return describeForeignTarget(source.locality);
 }
 
-function describeAttachContentUncheckableTarget(
+function describeContentUncheckableTarget(
   locality: AttachTargetLocality,
   file: string,
   detail?: string
@@ -144,7 +144,7 @@ function describeAttachContentUncheckableTarget(
   if (locality === 'pid' || locality === 'loopback') {
     return `this attach session ("${file}" is not usable on the mcp-debugger host${detail ? `: ${detail}` : ''}, so its content cannot be checked)`;
   }
-  return `an attach session whose target host is not known (the debuggee's loaded source may differ from the file on the mcp-debugger host)`;
+  return `a target that is not verified to be on this host (the debuggee's loaded source may differ from the file on the mcp-debugger host)`;
 }
 
 const ATTACH_FORM_WORDS: Record<AttachForm, string> = {
@@ -1249,8 +1249,8 @@ export const ErrorMessages = {
    */
   statementAddressingNotSupported: (source: ContentUncheckableSource & { hasNearLine?: boolean }) => {
     const omitWhat = source.hasNearLine ? 'without statement or nearLine' : 'without statement';
-    return source.reason === 'attach'
-      ? `statement addressing is not supported for ${describeAttachContentUncheckableTarget(source.locality, source.file, source.detail)}; ` +
+    return source.reason === 'target-path'
+      ? `statement addressing is not supported for ${describeContentUncheckableTarget(source.locality, source.file, source.detail)}; ` +
         `use line addressing (file and line, ${omitWhat}) instead.`
       : `statement addressing requires a source file readable by the mcp-debugger server; ` +
         `"${source.file}" is a class name or remote path — use line addressing (file and line, ${omitWhat}) instead.`;

@@ -131,7 +131,7 @@ describe('describeStaleBuild (issues #938/#950)', () => {
   });
 
   it('asks nothing for an attach whose target is not on this host: the host file is not the debuggee\'s source', async () => {
-    ctx.sessionManager.getSession.mockReturnValue({ id: 's1', run: { attachMode: true, attachLocality: 'remote' } });
+    ctx.sessionManager.getSession.mockReturnValue({ id: 's1', run: { attachMode: true, targetLocality: 'remote' } });
 
     expect(await describeStaleBuild(ctx, 's1', '/app/src/a.ts', 'breakpoint')).toBeUndefined();
     expect(ctx.buildStaleness.check).not.toHaveBeenCalled();
@@ -156,7 +156,7 @@ describe('describeStaleBuild (issues #938/#950)', () => {
 
   it('hands no launch on an attach session: the attached process is not the one launched before', async () => {
     ctx.sessionManager.getSession.mockReturnValue({
-      id: 's1', run: { attachMode: true, attachLocality: 'pid', transformedLaunch: launched }
+      id: 's1', run: { attachMode: true, targetLocality: 'pid', transformedLaunch: launched }
     });
 
     expect(await describeStaleBuild(ctx, 's1', '/app/src/a.ts', 'breakpoint')).toMatch(/may be stale/);
@@ -303,14 +303,14 @@ describe('a child session reads the run of its tree (issue #1214)', () => {
 
   it('says nothing for a child of an attach whose target is not on this host, as for the attach itself', async () => {
     ctx.buildStaleness.check.mockResolvedValue({ generated: '/app/dist/a.js' });
-    sessions({ run: { attachMode: true, attachLocality: 'remote' } });
+    sessions({ run: { attachMode: true, targetLocality: 'remote' } });
 
     expect(await describeStaleBuild(ctx, 'child', '/app/src/a.ts', 'stop')).toBeUndefined();
     expect(ctx.buildStaleness.check).not.toHaveBeenCalled();
   });
 
   it('reads no launch for a child of a local attach', async () => {
-    sessions({ run: { attachMode: true, attachLocality: 'pid', transformedLaunch: runner } });
+    sessions({ run: { attachMode: true, targetLocality: 'pid', transformedLaunch: runner } });
 
     await describeStaleBuild(ctx, 'child', '/app/src/a.ts', 'stop');
 

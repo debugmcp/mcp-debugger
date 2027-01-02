@@ -165,7 +165,7 @@ describe('DEBUG_MCP_BP_ADDRESSING gating (#271)', () => {
     const assertBp = await toolInMode('assert', 'set_breakpoint');
     expect(assertBp.description).toContain('requested line N, bound to line M');
     expect(assertBp.description).toContain(
-      "expectedContent is checked against readable launch and local-attach files. On a remote or unknown-host attach, an attach path this host cannot resolve, or a class name, pass file and the target's own line: expectedContent is then skipped with a warning."
+      "expectedContent is checked against readable files for targets verified to be on this host. If the target is not verified to be on this host, the attach path cannot be resolved here, or file names a class, pass file and the target's own line: expectedContent is then skipped with a warning."
     );
     expect(assertBp.description).not.toContain('statement');
     const assertProps = assertBp.inputSchema.properties as Record<string, { description?: string }>;
@@ -176,7 +176,7 @@ describe('DEBUG_MCP_BP_ADDRESSING gating (#271)', () => {
     const contentBp = await toolInMode('content', 'set_breakpoint');
     expect(contentBp.description).toContain('requested line N, bound to line M');
     expect(contentBp.description).toContain(
-      "statement and expectedContent are checked against readable launch and local-attach files. On a remote or unknown-host attach, an attach path this host cannot resolve, or a class name, pass file and the target's own line: expectedContent is then skipped with a warning, and statement is refused."
+      "statement and expectedContent are checked against readable files for targets verified to be on this host. If the target is not verified to be on this host, the attach path cannot be resolved here, or file names a class, pass file and the target's own line: expectedContent is then skipped with a warning, and statement is refused."
     );
     const contentProps = contentBp.inputSchema.properties as Record<string, { description?: string }>;
     expect(contentProps.expectedContent.description).toBe(assertProps.expectedContent.description);

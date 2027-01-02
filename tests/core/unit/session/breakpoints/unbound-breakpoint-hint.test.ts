@@ -82,7 +82,7 @@ describe('Unbound breakpoint answers (#357, #1320, #1514)', () => {
     setSessionStateForTest(session, SessionState.PAUSED);
     session.run.attachMode = attachMode;
     if (attachMode) {
-      session.run.attachLocality = 'remote';
+      session.run.targetLocality = 'remote';
     }
     session.proxyManager = {
       isRunning: () => true,
@@ -311,7 +311,7 @@ describe('Python attach unbound-file hint and cross-engine non-matching (#1320)'
     setSessionStateForTest(session, SessionState.PAUSED);
     session.run.attachMode = attachMode;
     if (attachMode) {
-      session.run.attachLocality = 'remote';
+      session.run.targetLocality = 'remote';
     }
     session.proxyManager = {
       isRunning: () => true,

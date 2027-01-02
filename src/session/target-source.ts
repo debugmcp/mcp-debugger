@@ -79,7 +79,7 @@ export class TargetSourceProvider {
         if (run && isForeignAttach(run)) {
           return { note: wordedLocality(run) === 'remote'
             ? "content and context omitted: the target of this attach is not on the mcp-debugger host, so the host file is not the debuggee's source"
-            : "content and context omitted: the target host of this attach is not known, so the host file may not be the debuggee's source" };
+            : "content and context omitted: the target is not verified to be on this host, so the host file may not be the debuggee's source" };
         }
         return { context: addressable ? await embedded(file, line, 'breakpoint') : undefined };
       },
@@ -128,8 +128,8 @@ export function readForAnchors(
   claim: 'owner' | 'observer'
 ) {
   const changing = claim === 'observer' && session.id !== undefined && deps.targetChangeInFlight(session.id);
-  if (targetNotVerifiedLocal(session.run?.attachMode === true, session.run?.attachLocality, changing)) {
-    return { withheld: true as const, locality: changing ? 'unknown' as const : session.run?.attachLocality };
+  if (targetNotVerifiedLocal(session.run?.attachMode === true, session.run?.targetLocality, changing)) {
+    return { withheld: true as const, locality: changing ? 'unknown' as const : session.run?.targetLocality };
   }
   return { withheld: false as const, content: deps.fileSystem.readFile(file, 'utf8') };
 }

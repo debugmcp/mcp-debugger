@@ -2,7 +2,7 @@
  * COBOL Adapter Factory (issue #759)
  */
 import type { IDebugAdapter, IAdapterFactory, AdapterDependencies, AdapterMetadata, FactoryValidationResult, ToolchainDescription, DescribeToolchainOptions } from '@debugmcp/shared';
-import { toolchainComponent, probeWithinBudget, DebugLanguage } from '@debugmcp/shared';
+import { LAUNCH_TARGET_COMMAND_KEYS, toolchainComponent, probeWithinBudget, DebugLanguage } from '@debugmcp/shared';
 import { resolveCodeLLDBExecutableWithSource, getCodeLLDBVersion } from '@debugmcp/codelldb-common';
 import { CobolDebugAdapter } from './cobol-debug-adapter.js';
 import { cobcNotFoundHint, findCobc, probeCobcVersion } from './build/index.js';
@@ -44,6 +44,7 @@ export class CobolAdapterFactory implements IAdapterFactory {
         attachAliases: { pid: 'processId' },
         // The shim forwards CodeLLDB's processCreateCommands unchanged, and
         // CodeLLDB runs them instead of attaching to the PID (issue #1654).
+        launchTargetCommandKeys: LAUNCH_TARGET_COMMAND_KEYS,
         attachTargetCommandKeys: ['processCreateCommands'],
         attachHints: {
           port: 'CodeLLDB attaches to a local process by PID; pass the PID of the running COBOL program'

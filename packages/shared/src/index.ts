@@ -92,6 +92,7 @@ export type {
 export {
   // Implementation helpers
   BaseAdapterFactory,
+  LAUNCH_TARGET_COMMAND_KEYS,
   
   // Errors
   AdapterNotFoundError,

@@ -358,6 +358,11 @@ export class AdapterRegistry extends EventEmitter implements IAdapterRegistry {
     return Array.from(results.values());
   }
 
+  /** A session probe can populate the loader cache before registration. */
+  getLoadedFactory(language: string): IAdapterFactory | undefined {
+    return this.factories.get(language) ?? this.loader.getCachedFactory(language);
+  }
+
   /**
    * Get the factory for a language without creating an adapter instance,
    * with the load failure preserved (issue #435 part 4): checks registered
@@ -367,14 +372,8 @@ export class AdapterRegistry extends EventEmitter implements IAdapterRegistry {
    * "the registry returned no factory".
    */
   async getFactoryResult(language: string): Promise<FactoryLoadResult> {
-    const registered = this.factories.get(language);
-    if (registered) {
-      return { factory: registered };
-    }
-    const cached = this.loader.getCachedFactory(language);
-    if (cached) {
-      return { factory: cached };
-    }
+    const factory = this.getLoadedFactory(language);
+    if (factory) return { factory };
     if (!this.dynamicEnabled) {
       return { dynamicLoadingDisabled: true };
     }

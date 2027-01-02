@@ -230,13 +230,13 @@ describe('SessionManager - restart and relaunch', () => {
       const run = sessionManager.getSession(session.id)!.run;
       // As attach_to_process leaves it.
       run.attachMode = true;
-      run.attachLocality = 'remote';
+      run.targetLocality = 'remote';
 
       await sessionManager.startDebugging(session.id, 'again.py');
       await vi.runAllTimersAsync();
 
       expect(run.attachMode).toBe(false);
-      expect(run.attachLocality).toBeUndefined();
+      expect(run.targetLocality).toBeUndefined();
       const result = await sessionManager.restartDebugging(session.id);
       await vi.runAllTimersAsync();
       expect(result.error ?? '').not.toMatch(/attach/i);

@@ -114,7 +114,7 @@ describe('SessionManager - the fate of a borrowed program (issue #1148)', () => 
       const session = sessionManager.getSession(sessionId)!;
       session.language = DebugLanguage.JAVASCRIPT;
       session.run.attachMode = attached;
-      session.run.attachLocality = locality;
+      session.run.targetLocality = locality;
       session.run.childDebuggingOptedOut = off ? 'adapter-default' : undefined;
       const detached = await sessionManager.detachFromProcess(sessionId);
       expect(detached.data?.note).toBe(expected ? JsDebugAdapterPolicy.childAdoption?.attachLeavesTargetChanged : undefined);
@@ -124,9 +124,9 @@ describe('SessionManager - the fate of a borrowed program (issue #1148)', () => 
       const sessionId = await borrowedSession();
       const session = sessionManager.getSession(sessionId)!;
       session.language = DebugLanguage.JAVASCRIPT;
-      session.run.attachLocality = attachLocalityOf({ port: 9229,
+      session.run.targetLocality = attachLocalityOf({ port: 9229,
         adapterConfig: { host: 'remote.example', autoAttachChildProcesses: true } });
-      expect(session.run.attachLocality).toBe('remote');
+      expect(session.run.targetLocality).toBe('remote');
       const detached = await sessionManager.detachFromProcess(sessionId);
       expect(detached.success).toBe(true);
       expect(detached.data?.note).toBeUndefined();
@@ -136,7 +136,7 @@ describe('SessionManager - the fate of a borrowed program (issue #1148)', () => 
       const sessionId = await borrowedSession();
       const session = sessionManager.getSession(sessionId)!;
       session.language = DebugLanguage.JAVASCRIPT;
-      session.run.attachLocality = 'loopback';
+      session.run.targetLocality = 'loopback';
       dependencies.mockProxyManager.detachResult = { trigger: 'detach', acknowledged: true, by: 'response', debuggeeExited: true };
       const detached = await sessionManager.detachFromProcess(sessionId, terminate);
       expect(detached.data?.note).toBeUndefined();
@@ -144,7 +144,7 @@ describe('SessionManager - the fate of a borrowed program (issue #1148)', () => 
     it('does not retain detach wording across an attach-shaped start_debugging (#1288)', async () => {
       const sessionId = await borrowedSession();
       const session = sessionManager.getSession(sessionId)!;
-      session.run.attachLocality = 'loopback';
+      session.run.targetLocality = 'loopback';
       Object.assign(sessionManager, { selectPolicy: () => ({ ...MockAdapterPolicy, childAdoption: JsDebugAdapterPolicy.childAdoption }) });
       const detached = await sessionManager.detachFromProcess(sessionId);
       expect(detached.data?.note).toBe(JsDebugAdapterPolicy.childAdoption?.attachLeavesTargetChanged);
@@ -161,7 +161,7 @@ describe('SessionManager - the fate of a borrowed program (issue #1148)', () => 
       const startResult = await started;
       expect(startResult.state, JSON.stringify(startResult)).toBe(SessionState.RUNNING);
       expect(session.run.attachMode).toBe(false);
-      expect(session.run.attachLocality).toBeUndefined();
+      expect(session.run.targetLocality).toBeUndefined();
       const nextDetach = await sessionManager.detachFromProcess(sessionId);
       expect(nextDetach.success, JSON.stringify(nextDetach)).toBe(true);
       expect(nextDetach.data?.note).toBeUndefined();

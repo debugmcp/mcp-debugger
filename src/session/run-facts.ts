@@ -52,14 +52,9 @@ export function tracksProgramTarget(
 }
 
 /**
- * Whether the run's target is not verified local (issues #899, #1654): a call
- * that may change the target holds the session's claim (an attach, or an
- * attach-shaped start or restart, still resolving where its target lives), or
- * an attach whose locality is neither a PID nor loopback, or a start that
- * recorded a locality that is not (a direct start_debugging attach whose
- * target a command list chose). A file on this host is then not read as the
- * target's source. Any launch, and a direct attach that recorded nothing, is
- * local.
+ * A target change in progress or a command-selected target cannot establish
+ * locality. Plain launches have no recorded locality. Attaches require a
+ * PID or loopback endpoint to treat host files as the target's source.
  */
 export function targetNotVerifiedLocal(
   attached: boolean,
@@ -95,12 +90,8 @@ export interface RunFacts {
    * `INITIALIZING` (issue #1585).
    */
   launchReadinessCeilingReached?: boolean;
-  /**
-   * Where an attach's target lives; undefined for a launch, and for a direct
-   * start_debugging attach unless a command list chose its target ('unknown',
-   * issue #1654).
-   */
-  targetLocality: Run['attachLocality'];
+  /** Undefined for plain launches, unknown for command-selected targets. */
+  targetLocality: Run['targetLocality'];
   /**
    * Set while a call that may change the target holds the session's claim
    * (issue #1654). Only the server's reader (`runFactsFor`) can ask the guard;
@@ -206,7 +197,7 @@ export function runFactsOf(session: RunFactsSource, get: (sessionId: string) => 
     ...(run.breakpointStopOccurred ? { breakpointStopOccurred: true } : {}),
     ...(programTargetConnected !== undefined ? { programTargetConnected } : {}),
     ...(run.launchReadinessCeilingReached ? { launchReadinessCeilingReached: true } : {}),
-    targetLocality: run.attachLocality,
+    targetLocality: run.targetLocality,
     launch: attached ? undefined : run.transformedLaunch,
     request: attached ? undefined : run.lastLaunch,
     proxyLogPath: reachedRoot && root.logDir ? proxyLogPathFor(root.logDir, root.id) : undefined

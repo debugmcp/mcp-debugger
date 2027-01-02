@@ -148,7 +148,7 @@ describe('SessionManager - hot_reload (issue #876)', () => {
       expect(result.success).toBe(true);
       expect(dependencies.mockFileSystem.readFile).not.toHaveBeenCalledWith('Foo.java', 'utf8');
       expect(result.anchorResolution).toMatchObject({ moved: [], stale: [{ line: 1, notReresolved: true }] });
-      expect(result.anchorResolution?.stale[0].reason).toBe("not re-resolved: the attach target's host is not known");
+      expect(result.anchorResolution?.stale[0].reason).toBe("not re-resolved: the target is not verified to be on this host");
     });
 
     // Issue #1654 (review round 2, the surviving mutant): on a remote attach the
@@ -159,7 +159,7 @@ describe('SessionManager - hot_reload (issue #876)', () => {
       await sessionManager.setBreakpoint(session.id, {
         file: 'Foo.java', line: 1, requestedLine: 1, anchor: { statement: 'run();' }
       });
-      Object.assign(sessionManager.getSession(session.id)!.run, { attachMode: true, attachLocality: 'remote' });
+      Object.assign(sessionManager.getSession(session.id)!.run, { attachMode: true, targetLocality: 'remote' });
       vi.mocked(dependencies.mockFileSystem.readFile).mockClear();
       vi.mocked(dependencies.mockFileSystem.readFile).mockResolvedValue('\nrun();');
       dependencies.mockProxyManager.setDapRequestHandler(async (command) => command === 'redefineClasses'

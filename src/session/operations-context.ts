@@ -224,6 +224,7 @@ export type ProxyLaunchContext = Pick<
  */
 export type LaunchContext = Pick<
   OperationsContext,
+  | 'defaultDapLaunchArgs'
   | 'targetChangeInFlight'
   | 'logger'
   | 'fileSystem'

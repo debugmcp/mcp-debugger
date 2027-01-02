@@ -19,7 +19,7 @@ describe.each(['remote', 'unknown', 'in flight', 'launch', 'pid', 'loopback'])('
   const local = ['launch', 'pid', 'loopback'].includes(kind);
   function setup() {
     const ctx: any = createMockToolContext();
-    const run = kind === 'launch' || kind === 'in flight' ? {} : { attachMode: true, attachLocality: kind };
+    const run = kind === 'launch' || kind === 'in flight' ? {} : { attachMode: true, targetLocality: kind };
     const rows = new Map([
       ['root', { id: 'root', run }],
       ['child', { id: 'child', run, parentSessionId: 'root' }]
@@ -89,13 +89,13 @@ describe.each(['remote', 'unknown', 'in flight', 'launch', 'pid', 'loopback'])('
 it('does not re-read anchors while the target may change', async () => {
   const ctx: any = createMockToolContext();
   const readFile = vi.fn().mockResolvedValue('work();');
-  const session: any = { id: 'root', run: { attachMode: true, attachLocality: 'remote' }, breakpoints: new Map([
+  const session: any = { id: 'root', run: { attachMode: true, targetLocality: 'remote' }, breakpoints: new Map([
     ['bp', { id: 'bp', file, line: 4, anchor: { statement: 'work();' } }]
   ]) };
   const deps = { fileSystem: { readFile }, logger: ctx.logger, targetChangeInFlight: () => true };
   const result = await reresolveAnchors(session, deps);
   expect(readFile).not.toHaveBeenCalled();
-  expect(result?.stale[0]).toMatchObject({ notReresolved: true, line: 4, reason: "not re-resolved: the attach target's host is not known" });
+  expect(result?.stale[0]).toMatchObject({ notReresolved: true, line: 4, reason: "not re-resolved: the target is not verified to be on this host" });
 });
 
 it('checks the live claim on each operation of a bound source', async () => {
@@ -141,5 +141,5 @@ it('falls back to the requested line and original path when a claim starts durin
   expect(ctx.lineReader.getFileLines).not.toHaveBeenCalled();
   expect(ctx.sessionManager.setBreakpoint).toHaveBeenCalledWith('root', expect.objectContaining({ file, line: 4 }));
   expect(result.contentAddressable).toBe(false);
-  expect(result.warning).toContain("the attach target's host is not known");
+  expect(result.warning).toContain("the target is not verified to be on this host");
 });
