@@ -61,13 +61,27 @@ describe('OutputRingBuffer', () => {
     expect(buffer.readTail(3, false).entries.map(e => e.seq)).toEqual([5, 6, 7]);
   });
 
-  it('flags masking anywhere in a run and avoids attributing mixed logpoints to the first', () => {
+  it('starts a new run when the logpoint changes or becomes absent', () => {
+    const buffer = new OutputRingBuffer();
+    for (const breakpointId of ['a', 'b', undefined]) {
+      for (let i = 0; i < 3; i++) buffer.push('console', 'hit', i, { breakpointId });
+    }
+    const page = buffer.read(0, 2);
+    expect(page).toMatchObject({
+      entries: [{ seq: 1, breakpointId: 'a', repeat: 3 }, { seq: 4, breakpointId: 'b', repeat: 3 }],
+      nextSince: 6, hasMore: true, collapsedRuns: 2
+    });
+    const tail = buffer.read(page.nextSince, 1);
+    expect(tail.entries).toEqual([{ seq: 7, category: 'console', output: 'hit', timestamp: 0, lastTimestamp: 2, repeat: 3 }]);
+  });
+
+  it('flags masking anywhere in a run and retains the logpoint ID', () => {
     const buffer = new OutputRingBuffer();
     buffer.push('console', '***', 1, { breakpointId: 'a' });
-    buffer.push('console', '***', 2, { breakpointId: 'b', redacted: true });
+    buffer.push('console', '***', 2, { breakpointId: 'a', redacted: true });
     buffer.push('console', '***', 3, { breakpointId: 'a' });
     expect(buffer.read(0, 1).entries).toEqual([
-      { seq: 1, category: 'console', output: '***', timestamp: 1, lastTimestamp: 3, repeat: 3, redacted: true }
+      { seq: 1, breakpointId: 'a', category: 'console', output: '***', timestamp: 1, lastTimestamp: 3, repeat: 3, redacted: true }
     ]);
   });
 

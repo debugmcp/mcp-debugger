@@ -65,7 +65,7 @@ set_breakpoint { "sessionId": "...", "file": "/abs/path/script.py", "line": 15, 
 
 A logpoint never pauses: it interpolates the `{expressions}` and writes the line to `get_output` while the program keeps running. Each hit does cost time, however — measured at 11.7 µs per hit on Python 3.13 + debugpy (`sys.monitoring`, 1.2% of a core at 1,000 hits/s), and placing a logpoint anywhere in a function slows that whole function by 56× — so keep logpoints off tight loops. When hits outrun debugpy's delivery rate (a few thousand lines a second), lines still queued when the program exits are lost and the session's end answer does not report the loss (issue #1265). See [Logpoints](../tool-reference.md#logpoints) for measurement conditions and what was not measured.
 
-On a comprehension or generator expression line, a logpoint can fire once per item in the expression's own scope, where names from the enclosing function such as `self` may be unavailable. Put the logpoint on the preceding line to log once, or use names visible inside the expression to log each item.
+On a generator expression line, a logpoint can fire once per item in the generator's own scope, where enclosing names such as `self` may be unavailable. Before Python 3.12, list, dict and set comprehensions also run in their own scope. Since Python 3.12 they run in the enclosing function's scope, so its names are visible. Put the logpoint on the preceding line to log once, or use names visible inside the expression to log each item.
 
 #### What a logpoint message may contain
 

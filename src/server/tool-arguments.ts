@@ -78,7 +78,7 @@ export const TOOL_ARG_EXPECTED_TYPES: Record<string, 'number' | 'boolean' | 'obj
   // booleans
   includeInternals: 'boolean', includeSpecial: 'boolean',
   stopOnEntry: 'boolean', justMyCode: 'boolean', noDebug: 'boolean',
-  dryRunSpawn: 'boolean', terminateProcess: 'boolean',
+  dryRunSpawn: 'boolean', terminateProcess: 'boolean', collapseRepeats: 'boolean',
   // objects
   dapLaunchArgs: 'object', adapterLaunchConfig: 'object', adapterConfig: 'object',
   // arrays

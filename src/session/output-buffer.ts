@@ -29,6 +29,8 @@ interface OutputPageEntry extends SessionOutputEntry {
 export interface OutputReadResult {
   entries: OutputPageEntry[];
   collapsedRuns?: number;
+  /** Raw masked events covered by this page, including those grouped into runs. */
+  masked?: number;
   /** Retained range across all pages, omitted when empty. */
   oldestSeq?: number;
   newestSeq?: number;
@@ -100,26 +102,31 @@ export class OutputRingBuffer {
     const page: OutputPageEntry[] = [];
     let consumed = 0;
     let collapsedRuns = 0;
+    let masked = 0;
     while (consumed < matched.length && page.length < size) {
       const { categoryOmitted: _omitted, ...first } = matched[consumed];
       // Compare complete chunks only. Equal truncated prefixes can hide different endings.
       let end = consumed + 1;
       if (collapseRepeats && !first.truncated) {
         while (end < matched.length && !matched[end].truncated &&
+          matched[end].breakpointId === first.breakpointId &&
           matched[end].category === first.category && matched[end].output === first.output) {
           end++;
         }
       }
       // Leave a pair to page one entry at a time, even in the last slot.
       const repeat = end - consumed;
+      if (first.redacted) masked++;
       if (repeat < 3) {
         page.push(first);
         consumed++;
         continue;
       }
       for (let i = consumed + 1; i < end; i++) {
-        if (matched[i].redacted) first.redacted = true;
-        if (matched[i].breakpointId !== first.breakpointId) delete first.breakpointId;
+        if (matched[i].redacted) {
+          first.redacted = true;
+          masked++;
+        }
       }
       page.push({ ...first, repeat, lastTimestamp: matched[end - 1].timestamp });
       consumed = end;
@@ -127,6 +134,7 @@ export class OutputRingBuffer {
     }
     return {
       entries: page,
+      ...(masked ? { masked } : {}),
       ...(collapsedRuns ? { collapsedRuns } : {}),
       ...(this.entries.length ? { oldestSeq: this.entries[0].seq, newestSeq: this.nextSeq - 1 } : {}),
       nextSince: consumed ? matched[consumed - 1].seq : Math.min(cursor, this.nextSeq - 1),

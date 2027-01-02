@@ -757,6 +757,24 @@ describe('Server Inspection Tools Tests', () => {
       });
     });
 
+    it.each(['false', 'true', 'null'])('coerces collapseRepeats sent as "%s"', async value => {
+      const sessionId = 'test-session';
+      mockSessionManager.getSession.mockReturnValue({ id: sessionId, run: {}, outputBuffer: makeBuffer(['x', 'x', 'x']) });
+      const expected = value === 'false' ? { sessionId, collapseRepeats: false } : { sessionId };
+      expect(await callGetOutput({ sessionId, collapseRepeats: value })).toEqual(await callGetOutput(expected));
+    });
+
+    it('counts only raw masked events covered by this page, including partially masked runs', async () => {
+      const sessionId = 'test-session';
+      const outputBuffer = new OutputRingBuffer();
+      for (let i = 0; i < 300; i++) outputBuffer.push('stdout', '***', i, { redacted: true });
+      for (const redacted of [false, true, true]) outputBuffer.push('stderr', '***', 300, { redacted });
+      mockSessionManager.getSession.mockReturnValue({ id: sessionId, run: {}, outputBuffer });
+      expect(await callGetOutput({ sessionId, limit: 1 })).toMatchObject({ nextSince: 300, redaction: { masked: 300 } });
+      expect(await callGetOutput({ sessionId, since: 300 })).toMatchObject({ redaction: { masked: 2 } });
+      expect(await callGetOutput({ sessionId, collapseRepeats: false })).toMatchObject({ redaction: { masked: 100 } });
+    });
+
     it('keeps the original raw page limit on opt-out and rejects non-booleans', async () => {
       const sessionId = 'test-session';
       const outputBuffer = makeBuffer(['a\n', 'a\n', 'a\n']);

@@ -6,7 +6,7 @@ import type { WithSessionId } from '../tool-validation.js';
 import { OUTPUT_BUFFER_CAP, OutputRingBuffer } from '../../session/output-buffer.js';
 import type { ToolContext, ToolHandler } from '../tool-context.js';
 import { failureResult, jsonResult, type ToolResult } from '../tool-result.js';
-import { redactionSummary, runFactsFor } from './shared.js';
+import { redactionSummaryFromCount, runFactsFor } from './shared.js';
 import { endedWithoutProgramTarget, NO_PROGRAM_TARGET_CONNECTED_MESSAGE } from '../../session/run-facts.js';
 
 export async function handleGetOutput(ctx: ToolContext, args: WithSessionId): Promise<ToolResult> {
@@ -49,7 +49,7 @@ export async function handleGetOutput(ctx: ToolContext, args: WithSessionId): Pr
       cursorNote = `since=${since} is past the newest entry (seq ${read.newestSeq}). ${advice}`;
     }
   }
-  const redaction = redactionSummary(read.entries);
+  const redaction = redactionSummaryFromCount(read.masked ?? 0);
   // A child whose adapter delivers the tree's stdout and stderr on the
   // launch session only (js-debug, issue #1082): say where those are read
   // instead of answering as if the process printed nothing. What is listed
