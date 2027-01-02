@@ -55,6 +55,7 @@ export interface ToolArguments {
   classesDir?: string;
   sinceTimestamp?: number;
   // get_output parameters
+  collapseRepeats?: boolean;
   since?: number;
   limit?: number;
   tail?: number;
@@ -77,7 +78,7 @@ export const TOOL_ARG_EXPECTED_TYPES: Record<string, 'number' | 'boolean' | 'obj
   // booleans
   includeInternals: 'boolean', includeSpecial: 'boolean',
   stopOnEntry: 'boolean', justMyCode: 'boolean', noDebug: 'boolean',
-  dryRunSpawn: 'boolean', terminateProcess: 'boolean',
+  dryRunSpawn: 'boolean', terminateProcess: 'boolean', collapseRepeats: 'boolean',
   // objects
   dapLaunchArgs: 'object', adapterLaunchConfig: 'object', adapterConfig: 'object',
   // arrays

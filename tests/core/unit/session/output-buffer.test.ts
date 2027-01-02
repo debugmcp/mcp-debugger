@@ -5,6 +5,95 @@ import { describe, it, expect } from 'vitest';
 import { OutputRingBuffer, OUTPUT_BUFFER_CAP, MAX_OUTPUT_ENTRY_CHARS } from '../../../../src/session/output-buffer.js';
 
 describe('OutputRingBuffer', () => {
+  it('leaves singles and pairs intact and counts three or more across category and blank-line boundaries', () => {
+    const buffer = new OutputRingBuffer();
+    for (const [i, category] of ['stdout', 'stderr', 'stderr', 'stdout', 'stdout', 'stdout'].entries()) {
+      buffer.push(category, 'same\n', i);
+    }
+    buffer.push('stdout', '\n', 6);
+    for (let i = 7; i <= 10; i++) buffer.push('stdout', 'same\n', i);
+    expect(buffer.read(0, 100)).toEqual({
+      entries: [
+        { seq: 1, category: 'stdout', output: 'same\n', timestamp: 0 },
+        { seq: 2, category: 'stderr', output: 'same\n', timestamp: 1 },
+        { seq: 3, category: 'stderr', output: 'same\n', timestamp: 2 },
+        { seq: 4, category: 'stdout', output: 'same\n', timestamp: 3, lastTimestamp: 5, repeat: 3 },
+        { seq: 7, category: 'stdout', output: '\n', timestamp: 6 },
+        { seq: 8, category: 'stdout', output: 'same\n', timestamp: 7, lastTimestamp: 10, repeat: 4 }
+      ],
+      collapsedRuns: 2, oldestSeq: 1, newestSeq: 11, nextSince: 11, hasMore: false, dropped: 0
+    });
+  });
+
+  it('fits 308 repeats in the last slot and covers the same sequence as raw pages', () => {
+    const buffer = new OutputRingBuffer();
+    buffer.push('console', 'before');
+    for (let i = 0; i < 308; i++) buffer.push('console', 'loop', i, { categoryOmitted: true });
+    buffer.push('console', 'after');
+    const page = buffer.read(0, 2);
+    expect(page).toMatchObject({
+      entries: [{ seq: 1 }, { seq: 2, repeat: 308, lastTimestamp: 307 }],
+      nextSince: 309, hasMore: true, collapsedRuns: 1
+    });
+    const raw = [];
+    let cursor = 0;
+    while (cursor < page.nextSince) {
+      const part = buffer.read(cursor, Math.min(100, page.nextSince - cursor), false);
+      expect(part.nextSince).toBeGreaterThan(cursor);
+      cursor = part.nextSince;
+      raw.push(...part.entries);
+    }
+    expect(cursor).toBe(page.nextSince);
+    expect(raw).toEqual(page.entries.flatMap(({ repeat, lastTimestamp: _last, ...entry }) =>
+      Array.from({ length: repeat ?? 1 }, (_, i) => ({ ...entry, seq: entry.seq + i, timestamp: entry.timestamp + i }))));
+    expect(buffer.read(cursor, 1, false).entries[0].output).toBe('after');
+    expect(buffer.renderText()).toBe('before' + 'loop'.repeat(308) + 'after');
+  });
+
+  it('restarts a growing run at the cursor and counts only the raw tail window', () => {
+    const buffer = new OutputRingBuffer();
+    for (let i = 0; i < 3; i++) buffer.push('stdout', 'x', i);
+    const first = buffer.read(0, 1);
+    expect(first).toMatchObject({ entries: [{ repeat: 3 }], nextSince: 3, hasMore: false });
+    for (let i = 3; i < 7; i++) buffer.push('stdout', 'x', i);
+    expect(buffer.read(first.nextSince, 1)).toMatchObject({ entries: [{ seq: 4, repeat: 4 }], nextSince: 7 });
+    expect(buffer.readTail(3).entries).toMatchObject([{ seq: 5, repeat: 3 }]);
+    expect(buffer.readTail(3, false).entries.map(e => e.seq)).toEqual([5, 6, 7]);
+  });
+
+  it('starts a new run when the logpoint changes or becomes absent', () => {
+    const buffer = new OutputRingBuffer();
+    for (const breakpointId of ['a', 'b', undefined]) {
+      for (let i = 0; i < 3; i++) buffer.push('console', 'hit', i, { breakpointId });
+    }
+    const page = buffer.read(0, 2);
+    expect(page).toMatchObject({
+      entries: [{ seq: 1, breakpointId: 'a', repeat: 3 }, { seq: 4, breakpointId: 'b', repeat: 3 }],
+      nextSince: 6, hasMore: true, collapsedRuns: 2
+    });
+    const tail = buffer.read(page.nextSince, 1);
+    expect(tail.entries).toEqual([{ seq: 7, category: 'console', output: 'hit', timestamp: 0, lastTimestamp: 2, repeat: 3 }]);
+  });
+
+  it('flags masking anywhere in a run and retains the logpoint ID', () => {
+    const buffer = new OutputRingBuffer();
+    buffer.push('console', '***', 1, { breakpointId: 'a' });
+    buffer.push('console', '***', 2, { breakpointId: 'a', redacted: true });
+    buffer.push('console', '***', 3, { breakpointId: 'a' });
+    expect(buffer.read(0, 1).entries).toEqual([
+      { seq: 1, breakpointId: 'a', category: 'console', output: '***', timestamp: 1, lastTimestamp: 3, repeat: 3, redacted: true }
+    ]);
+  });
+
+  it('keeps truncated prefixes separate and leaves the following run intact', () => {
+    const buffer = new OutputRingBuffer();
+    const prefix = 'x'.repeat(MAX_OUTPUT_ENTRY_CHARS);
+    for (const suffix of ['a', 'b', 'c', '', '', '']) buffer.push('stdout', prefix + suffix);
+    expect(buffer.read(0, 10).entries).toMatchObject([
+      { truncated: true }, { truncated: true }, { truncated: true }, { seq: 4, repeat: 3, output: prefix }
+    ]);
+  });
+
   it('tails by sequence after eviction and preserves the retained range', () => {
     const buffer = new OutputRingBuffer(3);
     for (const line of ['a', 'b', 'c', 'd', 'e']) buffer.push('stdout', line);

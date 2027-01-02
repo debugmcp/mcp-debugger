@@ -21,12 +21,20 @@ export interface BufferedOutputEntry extends SessionOutputEntry {
   categoryOmitted?: boolean;
 }
 
+interface OutputPageEntry extends SessionOutputEntry {
+  repeat?: number;
+  lastTimestamp?: number;
+}
+
 export interface OutputReadResult {
-  entries: SessionOutputEntry[];
+  entries: OutputPageEntry[];
+  collapsedRuns?: number;
+  /** Raw masked events covered by this page, including those grouped into runs. */
+  masked?: number;
   /** Retained range across all pages, omitted when empty. */
   oldestSeq?: number;
   newestSeq?: number;
-  /** Last returned seq, or the requested cursor capped at the last issued seq. */
+  /** Last raw seq covered, or the requested cursor capped at the last issued seq. */
   nextSince: number;
   /** True when more entries matched than `limit` allowed */
   hasMore: boolean;
@@ -82,20 +90,55 @@ export class OutputRingBuffer {
     return publicEntry;
   }
 
-  readTail(count: number): OutputReadResult {
+  readTail(count: number, collapseRepeats = true): OutputReadResult {
     const size = Math.min(OUTPUT_BUFFER_CAP, Math.max(1, Math.trunc(count) || 1));
-    return this.read(this.nextSeq - 1 - size, size);
+    return this.read(this.nextSeq - 1 - size, size, collapseRepeats);
   }
 
-  read(since: number, limit: number): OutputReadResult {
+  read(since: number, limit: number, collapseRepeats = true): OutputReadResult {
     const cursor = Math.max(0, since || 0);
     const matched = this.entries.filter(e => e.seq > cursor);
-    const page = matched.slice(0, Math.max(1, limit || 1)).map(({ categoryOmitted: _omitted, ...entry }) => entry);
+    const size = Math.max(1, Math.trunc(limit) || 1);
+    const page: OutputPageEntry[] = [];
+    let consumed = 0;
+    let collapsedRuns = 0;
+    let masked = 0;
+    while (consumed < matched.length && page.length < size) {
+      const { categoryOmitted: _omitted, ...first } = matched[consumed];
+      // Compare complete chunks only. Equal truncated prefixes can hide different endings.
+      let end = consumed + 1;
+      if (collapseRepeats && !first.truncated) {
+        while (end < matched.length && !matched[end].truncated &&
+          matched[end].breakpointId === first.breakpointId &&
+          matched[end].category === first.category && matched[end].output === first.output) {
+          end++;
+        }
+      }
+      // Leave a pair to page one entry at a time, even in the last slot.
+      const repeat = end - consumed;
+      if (first.redacted) masked++;
+      if (repeat < 3) {
+        page.push(first);
+        consumed++;
+        continue;
+      }
+      for (let i = consumed + 1; i < end; i++) {
+        if (matched[i].redacted) {
+          first.redacted = true;
+          masked++;
+        }
+      }
+      page.push({ ...first, repeat, lastTimestamp: matched[end - 1].timestamp });
+      consumed = end;
+      collapsedRuns++;
+    }
     return {
       entries: page,
+      ...(masked ? { masked } : {}),
+      ...(collapsedRuns ? { collapsedRuns } : {}),
       ...(this.entries.length ? { oldestSeq: this.entries[0].seq, newestSeq: this.nextSeq - 1 } : {}),
-      nextSince: page.length > 0 ? page[page.length - 1].seq : Math.min(cursor, this.nextSeq - 1),
-      hasMore: matched.length > page.length,
+      nextSince: consumed ? matched[consumed - 1].seq : Math.min(cursor, this.nextSeq - 1),
+      hasMore: matched.length > consumed,
       dropped: this.droppedCount
     };
   }

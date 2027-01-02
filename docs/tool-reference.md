@@ -1764,10 +1764,15 @@ Gets the debuggee's output (stdout/stderr/console) captured for a session. JavaS
 **Parameters:**
 - `sessionId` (string, required): The ID of the debug session.
 - `since` (number, optional): Sequence cursor — only entries with `seq` greater than this are returned. Pass `nextSince` from the previous response to fetch only new output. Default: `0` (start of the buffer).
-- `limit` (number, optional): Maximum entries to return (default: 100, max: 1000).
+- `limit` (number, optional): Maximum entries to return after collapsing (default 100, maximum 1000).
+- `collapseRepeats` (boolean, optional): Group three or more consecutive events with identical text, category and `breakpointId` (default `true`). Pass `false` for the original entries and timestamps.
 - `tail` (number, optional): Return the latest N entries in arrival order (1 to 1000). Values below 1 are rejected. Counts are rounded down and capped at 1000. This overrides `since` and `limit`. Omit `tail` on the next call and pass `since: nextSince` to continue.
 
 All three numeric arguments must be finite when supplied, even if `tail` overrides them. Both `null` and `"null"` mean omitted.
+
+Each collapsed entry keeps the first `seq`, `timestamp` and unchanged `output`, with `repeat` giving the total occurrences and `lastTimestamp` the final timestamp. The response includes `collapsedRuns` only when it grouped entries. For example, 308 identical events starting at sequence 2 take one slot with `repeat: 308`. If the page ends there, `nextSince` is 309.
+
+Cursors always count raw events. You can switch modes between reads, and a growing run starts a new count after the cursor. `tail` selects the newest N raw events before grouping. Collapsing works per output event, so repeated lines from a tight print loop stay intact when the adapter delivers them as one multi-line chunk. Truncated entries stay separate. A run retains its `breakpointId` when present and carries `redacted: true` if any event was masked. `redaction.masked` counts all masked raw events covered by the page. The output resource still returns the ungrouped transcript.
 
 **Response:**
 ```json
