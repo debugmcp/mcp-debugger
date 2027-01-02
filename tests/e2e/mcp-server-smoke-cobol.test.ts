@@ -214,6 +214,18 @@ describe.skipIf(SKIP_COBOL)('MCP Server COBOL Debugging Smoke Test @requires-cob
     return startResponse;
   }
 
+  it.runIf(process.platform === 'win32')('explains the Windows pause break-in on the COBOL program thread', async ctx => {
+    sessionId = (await call('create_debug_session', { language: 'cobol', name: 'cobol-pause' })).sessionId as string;
+    await startOrSkip(ctx, { scriptPath: path.join(COBOL_EXAMPLES_DIR, 'pause.cob'), dapLaunchArgs: { stopOnEntry: false } }, 'pause');
+    await wait(1500); // Let the program enter its C$SLEEP loop.
+    const pause = await call('pause_execution', {});
+    const stack = await call('get_stack_trace', {});
+    const reported = (stack.lastStop as { threadId: number }).threadId;
+    expect(pause.threadId).toBe(stack.threadId);
+    expect(pause.threadId).not.toBe(reported);
+    expect(pause.note).toContain('reported on thread ' + reported);
+  }, 60000);
+
   it(
     'source-launches hello.cob and shows COBOL-shaped WORKING-STORAGE at a breakpoint',
     async (ctx) => {
@@ -535,7 +547,7 @@ describe.skipIf(SKIP_COBOL)('MCP Server COBOL Debugging Smoke Test @requires-cob
 
       const frames = await fetchStackTrace();
       expect(frames[0].name).toContain('CALLSUB');
-      expect(frames.some(f => (f.name ?? '').includes('CALLMAIN')), 'caller frame should be visible').toBe(true);
+      expect(frames.find(f => f.file?.toLowerCase().endsWith('main.cob'))?.name).toBe('CALLMAIN: 0000-MAIN');
 
       const locals = await localsByName();
       expect(locals.get('LS-TAG')?.value).toBe('"LOCAL "');

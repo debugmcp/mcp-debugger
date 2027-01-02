@@ -8,7 +8,7 @@ import crypto from 'node:crypto';
 import { errorMonitor, once } from 'node:events';
 import { encodeDapMessage } from '@debugmcp/shared';
 import type { DebugProtocol } from '@vscode/debugprotocol';
-import { bringUp, frame, startShim, tick, waitFor, type Harness } from './harness.js';
+import { frame, startShim, tick, waitFor, type Harness } from './harness.js';
 import { helloManifest } from './fixtures.js';
 
 describe('cobol shim lifecycle', () => {
@@ -466,7 +466,7 @@ describe('cobol shim lifecycle', () => {
     await new Promise<void>((resolve) => blocker.close(() => resolve()));
   });
 
-  it('cancels a slow stop walk while delivering the final disconnect response', async () => {
+  it('cancels a slow attach stop walk while delivering the final disconnect response', async () => {
     h = await startShim({
       manifests: [helloManifest('/work')],
       engineSetup: engine => {
@@ -477,7 +477,7 @@ describe('cobol shim lifecycle', () => {
         });
       }
     });
-    await bringUp(h);
+    await h.client.request('attach', { pid: 4242, __cobol: { manifestDirs: [h.manifestDir] } });
     const walking = h.engine.waitForRequest('stackTrace');
     h.engine.emit('stopped', { reason: 'pause', threadId: 1 });
     await walking;

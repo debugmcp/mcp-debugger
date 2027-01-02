@@ -9,7 +9,7 @@ import path from 'node:path';
 import type { DebugProtocol } from '@vscode/debugprotocol';
 import { engineError, installMemory, type FakeEngine } from './fake-engine.js';
 import { callsManifest, callsMemory, helloManifest, helloMemory } from './fixtures.js';
-import { bringUp, frame, startShim, stopWithFrames, tick, type Harness } from './harness.js';
+import { bringUp, frame, startShim, stopWithFrames, type Harness } from './harness.js';
 import { SessionState } from '../../../src/shim/session-state.js';
 import { NOOP_LOGGER } from '../../../src/shim/logger.js';
 import { annotateStackFrames, readRuntimeStatements } from '../../../src/shim/handlers/stack-trace.js';
@@ -459,7 +459,7 @@ for name, table in [(0, 0), (1, 1), (1, 0)]:
     h = await startShim({ manifests: [helloManifest(ROOT)] });
     await bringUp(h);
     const frames = await stopWithFrames(h, [frame(1, 'HELLO_', HELLO_C, 133), frame(2, 'main', HELLO_C, 250)]);
-    expect(frames[0].name).toBe('HELLO: 0000-MAIN [hello.c:133]');
+    expect(frames[0].name).toBe('HELLO: 0000-MAIN');
     expect(frames[0].line).toBe(32);
     expect(frames[0].source?.path).toBe(path.normalize(HELLO_COB));
     expect(frames[0].source?.name).toBe('hello.cob');
@@ -613,7 +613,18 @@ for name, table in [(0, 0), (1, 1), (1, 0)]:
     expect(h.engine.received('stackTrace')).toHaveLength(before);
   });
 
-  it('re-anchors an attach/pause stop reported on a thread outside COBOL onto the thread inside the program', async () => {
+  it('keeps the original attach stop when the thread scan times out', async () => {
+    h = await startShim({ manifests: [helloManifest(ROOT)], timing: { engineRequestTimeoutMs: 200 } });
+    await h.client.request('attach', { pid: 4242, __cobol: { manifestDirs: [h.manifestDir] } });
+    h.engine.on('stackTrace', () => ({ stackFrames: [frame(71, 'worker', undefined, 0)], totalFrames: 1 }));
+    h.engine.on('threads', () => new Promise(() => {}));
+    const pause = { reason: 'pause', threadId: 7 };
+    h.engine.emit('stopped', pause);
+    expect((await h.client.nextEvent('stopped')).body).toEqual(pause);
+    expect(h.logs.some(line => line.includes('stop retarget failed'))).toBe(true);
+  });
+
+  it('re-anchors an attach stop reported on a thread outside COBOL onto the thread inside the program', async () => {
     h = await startShim({ manifests: [helloManifest(ROOT)] });
     await h.client.request('initialize', { clientID: 'test', adapterID: 'lldb' });
     await h.client.request('attach', { pid: 4242, __cobol: { manifestDirs: [h.manifestDir] } });
@@ -663,7 +674,7 @@ for name, table in [(0, 0), (1, 1), (1, 0)]:
     expect(unwound).not.toContain(0);
   });
 
-  it('re-anchors the stop that answers a forwarded pause, but not a later trap the program raised itself', async () => {
+  it('forwards the original pause stop for shared thread selection and leaves later traps alone', async () => {
     h = await startShim({ manifests: [helloManifest(ROOT)] });
     await bringUp(h);
     const stacks: Record<number, DebugProtocol.StackFrame[]> = {
@@ -676,23 +687,22 @@ for name, table in [(0, 0), (1, 1), (1, 0)]:
     h.engine.emit('stopped', { reason: 'exception', description: 'Exception 0x80000003 encountered at address 0x1', threadId: 7, allThreadsStopped: true });
     expect((await h.client.nextEvent('stopped')).body).toMatchObject({ reason: 'exception', threadId: 7 });
     expect(h.engine.received('threads')).toHaveLength(0);
-    // After a client pause, the same-looking stop is the debugger's: re-anchored.
-    void h.client.request('pause', { threadId: 7 });
-    await tick(30);
+    // After a client pause, the server needs the original thread and reason to explain the move.
+    await h.client.request('pause', { threadId: 1 });
     h.engine.emit('stopped', { reason: 'exception', description: 'Exception 0x80000003 encountered at address 0x1', threadId: 7, allThreadsStopped: true });
-    expect((await h.client.nextEvent('stopped')).body).toMatchObject({ reason: 'pause', threadId: 1 });
-    expect(h.engine.received('threads')).toHaveLength(1);
+    expect((await h.client.nextEvent('stopped')).body).toMatchObject({ reason: 'exception', threadId: 7, description: 'Exception 0x80000003 encountered at address 0x1' });
+    expect(h.engine.received('threads')).toHaveLength(0);
     // The pause was consumed: the next trap stays where it happened.
     h.engine.emit('stopped', { reason: 'exception', description: 'Exception 0x80000003 encountered at address 0x1', threadId: 7, allThreadsStopped: true });
     expect((await h.client.nextEvent('stopped')).body).toMatchObject({ reason: 'exception', threadId: 7 });
-    expect(h.engine.received('threads')).toHaveLength(1);
+    expect(h.engine.received('threads')).toHaveLength(0);
     // A pause the engine refuses answers nothing: it must not arm the gate for a later trap.
     h.engine.on('pause', () => engineError('process is not running'));
     const refused = await h.client.request('pause', { threadId: 7 });
     expect(refused.success).toBe(false);
     h.engine.emit('stopped', { reason: 'exception', description: 'Exception 0x80000003 encountered at address 0x1', threadId: 7, allThreadsStopped: true });
     expect((await h.client.nextEvent('stopped')).body).toMatchObject({ reason: 'exception', threadId: 7 });
-    expect(h.engine.received('threads')).toHaveLength(1);
+    expect(h.engine.received('threads')).toHaveLength(0);
   });
 
   it('does not spend the attach-handshake credit when the attach asked for no stop on entry', async () => {

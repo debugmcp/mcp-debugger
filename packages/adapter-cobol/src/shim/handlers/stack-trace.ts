@@ -6,9 +6,9 @@
  * exactly one program. A body-function frame that the engine locates in the
  * generated C (a runtime check inlined between two statements, or the CALL
  * site the engine reports as `main.c:139`) is moved back onto the COBOL line
- * the `#line` map says it came from — with the raw location kept in the name
- * (`CALLMAIN: 0000-MAIN [main.c:139]`) so the user can still see where the
- * engine really is.
+ * the `#line` map says it came from. Keep the generated position in
+ * the frame cache for stepping. The displayed name uses only the program
+ * and, when known, its paragraph.
  *
  * Only the body function is remapped: the entry wrapper and `main` sit after
  * the body in the same `.c` and would map to the last statement.
@@ -160,10 +160,7 @@ function annotateOne(state: SessionState, frame: DebugProtocol.StackFrame, index
     return base;
   }
   const where = state.registry.procedureAt(entry, fileId, location.line);
-  let label = where.paragraph ? `${program.programId}: ${where.paragraph}` : program.programId;
-  if (remappedFromC) {
-    label += ` [${path.basename(remappedFromC.path)}:${remappedFromC.line}]`;
-  }
+  const label = where.paragraph ? `${program.programId}: ${where.paragraph}` : program.programId;
   frame.name = label;
   return {
     ...base,

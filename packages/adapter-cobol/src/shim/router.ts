@@ -190,7 +190,7 @@ const WALK_UP_STACK_LEVELS = 64;
 const RETARGET_MAX_THREADS = 8;
 const LOGPOINT_PAUSE_DESCRIPTION = 'Paused (on a logpoint line)';
 
-/** Stop descriptions a debugger-initiated stop carries: the break an attach or a pause injects (Windows), the signal a pause sends (POSIX). */
+/** Stop descriptions CodeLLDB can report during the attach handshake. */
 const NEUTRAL_STOP_DESCRIPTION = /0x80000003|breakpoint|SIGSTOP|SIGTRAP|SIGINT|EXC_BREAKPOINT/i;
 
 /** What the shim knows about why a stop happened, beyond the event's own body. */
@@ -202,14 +202,13 @@ interface StopContext {
 }
 
 /**
- * True for a stop the debugger caused, not the program (see retargetToCobolThread). An
- * `exception` stop counts only when the shim knows a debugger stop was due — the attach
- * handshake, or a pause it forwarded (the gate the shared LLDB policy applies too): a
- * genuine __debugbreak()/int3/SIGTRAP in a CALLed C routine or a helper thread with
- * no pause in flight stays where it happened.
+ * Only the initial attach handshake is retargeted here. For a client pause,
+ * preserve the engine thread, reason and description so the shared LLDB
+ * policy can recognize the break-in and the server can explain its choice
+ * of program thread. A later trap may be the program's own.
  */
-function isProgramNeutralStop(body: StoppedBody, context: StopContext): boolean {
-  if ((body.hitBreakpointIds ?? []).length > 0) {
+function isAttachStop(body: StoppedBody, context: StopContext): boolean {
+  if (!context.attachHandshake || context.pausePending || (body.hitBreakpointIds ?? []).length > 0) {
     return false;
   }
   switch (body.reason) {
@@ -218,7 +217,7 @@ function isProgramNeutralStop(body: StoppedBody, context: StopContext): boolean 
       // yet), so the walk would only cost a threads request and a stack per thread.
       return true;
     case 'exception':
-      return (context.attachHandshake || context.pausePending) && NEUTRAL_STOP_DESCRIPTION.test(`${body.description ?? ''} ${body.text ?? ''}`);
+      return NEUTRAL_STOP_DESCRIPTION.test(`${body.description ?? ''} ${body.text ?? ''}`);
     default:
       return false;
   }
@@ -1981,16 +1980,13 @@ export class Router {
   }
 
   /**
-   * A stop the program did not cause on the reported thread — on Windows an attach is
-   * reported on the break thread the OS injects (exception 0x80000003), a pause can land on
-   * a runtime worker thread — is re-anchored on the first thread that is inside a COBOL
-   * program, so the first stackTrace/scopes/evaluate a client asks for show the program
-   * rather than a thread-pool stack. Breakpoint, step, entry and runtime-error stops are
-   * on the right thread by construction and are left alone, as is any real fault. The
-   * original thread and reason stay in the description.
+   * Windows can report the initial attach stop on an injected break thread
+   * (exception 0x80000003). Show the first thread inside a COBOL program
+   * so the client's first stackTrace/scopes/evaluate show the program.
+   * Keep the original thread and reason in the description.
    */
   private async retargetToCobolThread(body: StoppedBody, context: StopContext): Promise<void> {
-    if (body.threadId === undefined || this.state.registry.programCount === 0 || !isProgramNeutralStop(body, context)) {
+    if (body.threadId === undefined || this.state.registry.programCount === 0 || !isAttachStop(body, context)) {
       return;
     }
     if (this.state.lastRuntimeError?.gen === this.state.generation) {
@@ -2031,7 +2027,7 @@ export class Router {
     // for exceptionInfo about a thread that has no exception.
     const original = body.description ?? body.reason ?? 'stopped';
     body.reason = 'pause';
-    body.description = `${context.attachHandshake ? 'Attached' : 'Paused'} (reported on thread ${reported} as "${original}"; shown on thread ${target.id}, inside the COBOL program)`;
+    body.description = `Attached (reported on thread ${reported} as "${original}"; shown on thread ${target.id}, inside the COBOL program)`;
     body.threadId = target.id;
     this.state.lastThreadId = target.id;
   }
