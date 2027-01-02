@@ -789,6 +789,59 @@ describe('MinimalDapClient', () => {
         .map(call => JSON.stringify(call))
         .join('\n');
 
+    const data = Buffer.from('PASSWORD=hunter2').toString('base64');
+    const read = { type: 'response', command: 'readMemory', seq: 2, request_seq: 1,
+      success: true, body: { address: '0x10', data } };
+
+    it('logs only the memory byte count for a read response and returns the original data', async () => {
+      await client.connect();
+      const result = client.sendRequest('readMemory', { memoryReference: '0x10', count: 16 });
+      mockSocket.emit('data', createDapMessage(read));
+      expect(await result).toMatchObject({ body: { data } });
+      expect(allLoggedText()).not.toContain(data);
+      expect(allLoggedText()).toContain('<16 bytes>');
+    });
+
+    it('logs only the memory byte count for an outgoing write and sends the original data', async () => {
+      await client.connect();
+      client.sendRequest('writeMemory', { memoryReference: '0x10', data }).catch(() => {});
+      expect(String(mockSocket.write.mock.calls[0][0])).toContain(data);
+      expect(allLoggedText()).not.toContain(data);
+      expect(allLoggedText()).toContain('<16 bytes>');
+    });
+
+    it('logs only the memory byte count for a reverse write request', async () => {
+      await client.connect();
+      mockSocket.emit('data', createDapMessage({ type: 'request', seq: 3, command: 'writeMemory', arguments: { data } }));
+      await new Promise(resolve => setImmediate(resolve));
+      expect(allLoggedText()).not.toContain(data);
+      expect(allLoggedText()).toContain('<16 bytes>');
+    });
+
+    it('records memory byte counts for both directions in the worker DAP trace', async () => {
+      const file = `${process.env.TEMP || '/tmp'}/dap-memory-${process.pid}.ndjson`;
+      vi.stubEnv('DAP_TRACE_FILE', file);
+      const traced = new MinimalDapClient('localhost', 5678);
+      try {
+        await traced.connect();
+        const result = traced.sendRequest('readMemory', { memoryReference: '0x10', count: 16 });
+        mockSocket.emit('data', createDapMessage(read));
+        await result;
+        traced.sendRequest('writeMemory', { memoryReference: '0x10', data }).catch(() => {});
+        const trace = fs.readFileSync(file, 'utf8');
+        expect(trace).not.toContain(data);
+        expect(trace.trim().split('\n').map(line => JSON.parse(line).payload)).toMatchObject([
+          { arguments: { count: 16 } },
+          { body: { data: '<16 bytes>' } },
+          { arguments: { data: '<16 bytes>' } }
+        ]);
+      } finally {
+        traced.shutdown();
+        vi.unstubAllEnvs();
+        fs.rmSync(file, { force: true });
+      }
+    });
+
     it('redacts env objects from the outgoing request log but not from the wire', async () => {
       await client.connect();
 

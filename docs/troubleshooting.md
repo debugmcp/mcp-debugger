@@ -377,7 +377,7 @@ You rarely need to hunt for those paths by hand:
   cannot be subscribed to.
 
 Set `DAP_TRACE=1` to capture every DAP frame to the `dap-trace-<sessionId>.ndjson` file
-above when you need the wire protocol rather than the summary.
+above when you need the wire protocol rather than the summary. Traces and proxy logs record memory contents in `readMemory` and `writeMemory` as a decoded byte count (`<N bytes>`).
 
 
 ## Communication Issues

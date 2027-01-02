@@ -556,7 +556,7 @@ export class DapConnectionManager {
     }
 
     // Sanitized: launch configs can carry the debuggee's full environment
-    this.logger.info(`[ConnectionManager] Sending "${requestCommand}" request (launch) to adapter with args:`, sanitizePayloadForLogging(launchArgs));
+    this.logger.info(`[ConnectionManager] Sending "${requestCommand}" request (launch) to adapter with args:`, sanitizePayloadForLogging(launchArgs, requestCommand));
     await client.sendRequest(requestCommand, launchArgs);
     this.logger.info(`[ConnectionManager] DAP "${requestCommand}" request (launch) sent.`);
   }
@@ -568,7 +568,7 @@ export class DapConnectionManager {
     client: IDapClient,
     attachConfig: Record<string, unknown>
   ): Promise<void> {
-    this.logger.info('[ConnectionManager] Sending "attach" request to adapter with config:', sanitizePayloadForLogging(attachConfig));
+    this.logger.info('[ConnectionManager] Sending "attach" request to adapter with config:', sanitizePayloadForLogging(attachConfig, 'attach'));
     await client.sendRequest('attach', attachConfig);
     this.logger.info('[ConnectionManager] DAP "attach" request sent.');
   }

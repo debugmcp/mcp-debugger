@@ -23,6 +23,7 @@ import {
   type ChildSessionConfig,
   buildNoDebugTargetError,
   sanitizePayloadForLogging,
+  memoryDataForLog,
   describeDapEventBodyForLog
 } from '@debugmcp/shared';
 import { EngineWireFunnel } from './engine-wire-funnel.js';
@@ -290,6 +291,8 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
       if (pending && !pending.expired()) this.ending.response(resp, errorMessage);
       debugInfo.success = resp.success;
       debugInfo.request_seq = resp.request_seq;
+      const memory = memoryDataForLog(resp.command, resp.body?.data);
+      if (memory !== undefined) debugInfo.data = memory;
       if (resp.success === false) {
         if (errorMessage) {
           debugInfo.errorMessage = errorMessage;
@@ -313,7 +316,7 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
         seq: req.seq,
         // Sanitized: js-debug's startDebugging carries a child launch
         // configuration that can include the debuggee's full environment
-        arguments: sanitizePayloadForLogging(req.arguments)
+        arguments: sanitizePayloadForLogging(req.arguments, req.command)
       });
     } else if (message.type === 'event') {
       const evt = message as DebugProtocol.Event;
@@ -986,7 +989,7 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
       command,
       seq: requestSeq,
       // Sanitized: 'launch'/'attach' args carry the debuggee's full environment
-      args: sanitizePayloadForLogging(args || {})
+      args: sanitizePayloadForLogging(args || {}, command)
     });
     
     // The adapter's own answer enters the server here and only here (issue
