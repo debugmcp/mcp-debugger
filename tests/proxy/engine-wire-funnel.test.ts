@@ -360,6 +360,8 @@ describe('EngineWireFunnel — structural single-route proof across src/', () =>
       )
     );
     expect(evaluateSites).toEqual([
+      // Fixed text: the running statement of an attached program (issue #1294).
+      "packages/adapter-cobol/src/shim/handlers/stack-trace.ts: expression: STATEMENT_EXPRESSION, frameId, context: 'variables'",
       "packages/adapter-cobol/src/shim/memory-reader.ts: expression, frameId, context: 'variables'",
       "packages/adapter-cobol/src/shim/perform-escape.ts: expression, frameId, context: 'variables'",
       "packages/adapter-cobol/src/shim/perform-frames.ts: expression: DEPTH_EXPRESSION, frameId, context: 'variables'",
