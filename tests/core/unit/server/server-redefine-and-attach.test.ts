@@ -1,6 +1,13 @@
 ﻿/**
  * Tests for hot_reload tool and attach stopOnEntry behavior
  */
+import { CppAdapterFactory } from '@debugmcp/adapter-cpp';
+import { CobolAdapterFactory } from '@debugmcp/adapter-cobol';
+import { JavaAdapterFactory } from '@debugmcp/adapter-java';
+import { JavascriptAdapterFactory } from '@debugmcp/adapter-javascript';
+import { DartAdapterFactory } from '@debugmcp/adapter-dart';
+import { PythonAdapterFactory } from '@debugmcp/adapter-python';
+import { GoAdapterFactory } from '@debugmcp/adapter-go';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 import { ProtocolError, Server, ProtocolErrorCode } from '@modelcontextprotocol/server';
@@ -911,17 +918,66 @@ describe('hot_reload and attach stopOnEntry tests', () => {
       );
     });
 
-    it.each([
-      ['processId alone', { processId: 4242 }],
-      ['adapterConfig.vmServiceUri alone', { adapterConfig: { vmServiceUri: 'ws://127.0.0.1:8181/tok=/ws' } }],
-      ['adapterConfig.websocketAddress alone', { adapterConfig: { websocketAddress: 'ws://127.0.0.1:9229/uuid' } }],
-      ['adapterConfig.vmServiceInfoFile alone', { adapterConfig: { vmServiceInfoFile: '/tmp/vm.json' } }],
-      ['adapterConfig.deviceId alone (a Flutter app on a device, issue #882)', { adapterConfig: { deviceId: 'emulator-5554' } }]
-    ])('attaches in the same call on %s', async (_label, args) => {
+    it('attaches in the same call on processId alone', async () => {
+      const args = { processId: 4242 };
       const result = await create(args);
 
       expect(mockSessionManager.attachToProcess).toHaveBeenCalledWith('attach-session-1', expect.objectContaining(args));
       expect(payloadOf(result).message).toBe('Created and attached python debug session: Attach Test');
+    });
+
+    const factories = [
+      new CppAdapterFactory(), new CobolAdapterFactory(), new JavaAdapterFactory(),
+      new JavascriptAdapterFactory(), new DartAdapterFactory(), new PythonAdapterFactory(), new GoAdapterFactory()
+    ];
+    function selectLanguage(language: string) {
+      const registry = mockDependencies.adapterRegistry;
+      vi.mocked(registry.listLanguages).mockResolvedValue([language]);
+      vi.mocked(registry.getFactoryMetadata).mockImplementation(async id =>
+        factories.find(factory => factory.getMetadata().language === id)?.getMetadata());
+    }
+
+    it.each([
+      ['go', { processId: '042' }],
+      ['cpp', { pid: 42 }],
+      ['cobol', { pid: '42' }],
+      ['java', { hostName: 'remote' }],
+      ['javascript', { address: 'remote' }],
+      ['javascript', { websocketAddress: 'ws://localhost:9229/id' }],
+      ['dart', { vmServiceUri: 'ws://localhost:8181/ws' }],
+      ['dart', { vmServiceInfoFile: '/tmp/vm.json' }],
+      ['dart', { deviceId: 'emulator-5554' }],
+      ['python', { port: 5678 }]
+    ] as const)('routes %s %j to attach (#1659)', async (language, adapterConfig) => {
+      selectLanguage(language);
+      const result = await create({ language, adapterConfig });
+      expect(mockSessionManager.attachToProcess).toHaveBeenCalledWith('attach-session-1', expect.objectContaining({ adapterConfig }));
+      expect(payloadOf(result).message).toContain('Created and attached');
+    });
+
+    it.each(['port', 'attachSimplePort'])('warns on a shared JavaScript launch key %s (#1659)', async key => {
+      selectLanguage('javascript');
+      const result = await create({ language: 'javascript', adapterConfig: { [key]: 9229 } });
+      expect(mockSessionManager.attachToProcess).not.toHaveBeenCalled();
+      expect(payloadOf(result).warning).toBe(`adapterConfig.${key} names an attach target and was not used for this launch session.`);
+    });
+
+    it.each([
+      ['cpp', { pid: 42, processId: 43 }],
+      ['javascript', { attachSimplePort: 9229, websocketAddress: 'ws://localhost:9230/id' }],
+      ['java', { hostName: 'remote', host: 'localhost' }]
+    ] as const)('refuses conflicting %s targets before creation (#1659)', async (language, adapterConfig) => {
+      selectLanguage(language);
+      const result = await create({ language, adapterConfig });
+      expect(payloadOf(result)).toMatchObject({ success: false, message: expect.stringContaining('name different targets') });
+      expect(mockSessionManager.createSession).not.toHaveBeenCalled();
+    });
+
+    it('ignores other adapter aliases and unsupported nested PIDs (#1659)', async () => {
+      selectLanguage('python');
+      const result = await create({ adapterConfig: { processId: 42, pid: 42, vmServiceUri: 'ws://localhost:8181/ws' } });
+      expect(mockSessionManager.attachToProcess).not.toHaveBeenCalled();
+      expect(payloadOf(result).warning).toBeUndefined();
     });
 
     it.each([

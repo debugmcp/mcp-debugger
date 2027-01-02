@@ -50,7 +50,7 @@ const PINNED: Record<string, PinnedAttach> = {
   dotnet: { attach: 'spawn', attachBy: ['processId'], hints: ['port'], testRunners: undefined },
   cpp: { attachAliases: { pid: 'processId' }, attach: 'spawn', attachBy: ['processId'], hints: ['port'], testRunners: undefined },
   cobol: { attachAliases: { pid: 'processId' }, attach: 'spawn', attachBy: ['processId'], hints: ['port'], testRunners: undefined },
-  dart: { attachAliases: { vmServiceUri: 'uri', vmServiceInfoFile: 'opaque' }, attach: 'spawn', attachBy: ['port', 'adapterConfig'], hints: ['processId'], testRunners: undefined },
+  dart: { attachAliases: { vmServiceUri: 'uri', vmServiceInfoFile: 'opaque', deviceId: 'discovery' }, attach: 'spawn', attachBy: ['port', 'adapterConfig'], hints: ['processId'], testRunners: undefined },
   go: { attach: 'spawn', attachBy: ['processId'], hints: ['port'], testRunners: undefined },
   rust: { attach: 'none', attachBy: undefined, hints: [], testRunners: undefined },
   mock: { attach: 'none', attachBy: undefined, hints: [], testRunners: undefined }

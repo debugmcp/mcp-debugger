@@ -301,6 +301,17 @@ describe('SessionManagerOperations attach modes', () => {
     vi.mocked(mockDependencies.adapterRegistry.create).mockResolvedValue(real);
   }
 
+  it('uses a nested port for a Python attach and reports its endpoint (#1659)', async () => {
+    useAttachAdapter(new PythonDebugAdapter(createMockAdapterDependencies()));
+    vi.mocked(mockDependencies.adapterRegistry.getFactoryMetadata).mockResolvedValue(new PythonAdapterFactory().getMetadata());
+    const result = await operations.attachToProcess(mockSession.id, {
+      stopOnEntry: false, adapterConfig: { host: 'remote.example', port: 5678 }
+    });
+    expect(result.success, result.error).toBe(true);
+    expect(result.data?.message).toContain('remote.example:5678');
+    expect(mockSession.run.attachLocality).toBe('remote');
+  });
+
   it('keeps an ignored nested processId out of a Python port attach (#1656)', async () => {
     useAttachAdapter(new PythonDebugAdapter(createMockAdapterDependencies()));
     vi.mocked(mockDependencies.adapterRegistry.getFactoryMetadata).mockResolvedValue(new PythonAdapterFactory().getMetadata());
