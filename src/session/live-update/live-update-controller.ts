@@ -174,7 +174,7 @@ export class LiveUpdateController {
     live: LiveUpdatePolicy,
     response: DebugProtocol.Response | undefined
   ): Promise<Pick<HotReloadResult, 'anchorResolution' | 'warning'>> {
-    const anchorResolution = live.changed(response) ? await reresolveAnchors(session, this.ctx) : undefined;
+    const anchorResolution = live.changed(response) ? await reresolveAnchors(session, this.ctx, 'observer') : undefined;
     const warnings: string[] = [];
     if (anchorResolution && anchorResolution.moved.length > 0) {
       const movedFiles = [...new Set(anchorResolution.moved.map((m) => m.file))];

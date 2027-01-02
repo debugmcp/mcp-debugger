@@ -2,11 +2,7 @@
  * The contract every tool handler in src/server/handlers/ programs against.
  *
  * DebugMcpServer implements it and passes itself, so handlers read every
- * dependency (sessionManager, logger, fileChecker, ...) from the live server
- * at call time rather than from copies captured at construction — the
- * handler tests (tests/core/unit/server/handlers/*.test.ts) assign
- * ctx.lineReader, ctx.fileChecker and ctx.validateSession on an
- * already-constructed context and expect the handlers to see the swap.
+ * dependency from the live server at call time.
  *
  * Type-only imports throughout; this module never imports src/server.ts.
  */
@@ -28,9 +24,8 @@ import type { SessionManager } from '../session/session-manager.js';
 import type { CloseSessionOutcome, DebugResult, LaunchResultData, StepResultData, WaitForStopResultData } from '../session/session-manager-core.js';
 import type { LocalVariablesResult, StackTraceResult } from '../session/session-manager-data.js';
 import type { VariableTruncationSummary } from '../session/variable-caps.js';
-import type { SimpleFileChecker, FileExistenceResult } from '../utils/simple-file-checker.js';
-import type { LineReader } from '../utils/line-reader.js';
-import type { BuildStalenessChecker } from '../session/breakpoints/build-staleness.js';
+import type { FileExistenceResult } from '../utils/simple-file-checker.js';
+import type { TargetSource } from '../session/target-source.js';
 import type { ValidationResultCache } from '../utils/language-availability.js';
 import type { NotificationHub } from './notification-hub.js';
 import type { LanguageMetadata } from './language-discovery.js';
@@ -64,10 +59,7 @@ export interface ToolContext {
   /** The idle policy in force (issue #1025); `idleMs` 0 = off, which is the default. */
   readonly idlePolicy: IdlePolicy;
   readonly logger: ILogger;
-  readonly fileChecker: SimpleFileChecker;
-  readonly lineReader: LineReader;
-  /** Is the file a breakpoint or stop names newer than the compiled file the debugger binds it through? (issue #938) */
-  readonly buildStaleness: BuildStalenessChecker;
+  targetSourceFor(sessionId: string): TargetSource;
   readonly environment: IEnvironment;
   readonly validationCache: ValidationResultCache;
   /** The process-wide notification hub: resource list changes and coalesced output pings (issue #1025, step 2). */

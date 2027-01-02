@@ -400,6 +400,7 @@ describe('Anchor re-resolution fixes (issue #1593)', () => {
     const readPromise = new Promise<string>((r) => { resolveRead = r; });
 
     const pending = reresolveAnchors(session, {
+      targetChangeInFlight: () => false,
       logger: createMockLogger(),
       fileSystem: { readFile: () => readPromise },
       selectPolicy: () => CppAdapterPolicy
@@ -441,6 +442,7 @@ describe('Anchor re-resolution fixes (issue #1593)', () => {
     const content = ['// 1', '// 2', '// 3', 'alpha(); beta();'].join('\n');
 
     const res = await reresolveAnchors(session, {
+      targetChangeInFlight: () => false,
       logger: createMockLogger(),
       fileSystem: { readFile: vi.fn().mockResolvedValue(content) },
       selectPolicy: () => CppAdapterPolicy
@@ -477,6 +479,7 @@ describe('Anchor re-resolution fixes (issue #1593)', () => {
     const content = ['// 1', 'fC();', 'fA(); fB();'].join('\n');
 
     const res = await reresolveAnchors(session, {
+      targetChangeInFlight: () => false,
       logger: createMockLogger(),
       fileSystem: { readFile: vi.fn().mockResolvedValue(content) },
       selectPolicy: () => CppAdapterPolicy
@@ -517,6 +520,7 @@ describe('Anchor re-resolution fixes (issue #1593)', () => {
         breakpoints: new Map(records.map((b) => [b.id, b]))
       };
       const res = await reresolveAnchors(session, {
+        targetChangeInFlight: () => false,
         logger,
         fileSystem: { readFile: async () => lines.join('\n') },
         selectPolicy: () => CppAdapterPolicy
@@ -557,6 +561,7 @@ describe('Anchor re-resolution fixes (issue #1593)', () => {
     const content = ['// 1', '// 2', '// 3', 'work();', '// 5'].join('\n');
 
     const res = await reresolveAnchors(session, {
+      targetChangeInFlight: () => false,
       logger: createMockLogger(),
       fileSystem: { readFile: vi.fn().mockResolvedValue(content) },
       selectPolicy: () => CppAdapterPolicy
@@ -667,6 +672,7 @@ describe('Additional guards — launcher snapshot, removal rule, worker uniquene
     const delReadPromise = new Promise<string>((r) => { resolveDelRead = r; });
 
     const pending = reresolveAnchors(pyDelSession, {
+      targetChangeInFlight: () => false,
       logger: createMockLogger(),
       fileSystem: { readFile: () => delReadPromise },
       selectPolicy: () => PythonAdapterPolicy
@@ -685,6 +691,7 @@ describe('Additional guards — launcher snapshot, removal rule, worker uniquene
     };
     let bpALineWhenReadingB: number | undefined;
     const resMulti = await reresolveAnchors(multiSession, {
+      targetChangeInFlight: () => false,
       logger: createMockLogger(),
       fileSystem: {
         readFile: async (file: string) => {
@@ -725,6 +732,7 @@ describe('Additional guards — launcher snapshot, removal rule, worker uniquene
     };
     const unchanged = ['// 1', '// 2', '// 3', 'work();', '// 5'].join('\n');
     const resUnchanged = await reresolveAnchors(cppSession, {
+      targetChangeInFlight: () => false,
       logger: createMockLogger(),
       fileSystem: { readFile: vi.fn().mockResolvedValue(unchanged) },
       selectPolicy: () => CppAdapterPolicy
@@ -734,6 +742,7 @@ describe('Additional guards — launcher snapshot, removal rule, worker uniquene
     // When statement moves to line 6, from is 4 (asked-for line), not 5 (bound line)
     const shifted = ['// 1', '// 2', '// 3', '// 4', '// 5', 'work();'].join('\n');
     const resShifted = await reresolveAnchors(cppSession, {
+      targetChangeInFlight: () => false,
       logger: createMockLogger(),
       fileSystem: { readFile: vi.fn().mockResolvedValue(shifted) },
       selectPolicy: () => CppAdapterPolicy
@@ -755,6 +764,7 @@ describe('Additional guards — launcher snapshot, removal rule, worker uniquene
     };
     const pyContent = ['# 1', '# 2', '# 3', '# 4', 'work()'].join('\n');
     const resPy = await reresolveAnchors(pySession, {
+      targetChangeInFlight: () => false,
       logger: createMockLogger(),
       fileSystem: { readFile: vi.fn().mockResolvedValue(pyContent) },
       selectPolicy: () => PythonAdapterPolicy
@@ -841,6 +851,7 @@ describe('Additional guards — launcher snapshot, removal rule, worker uniquene
       breakpoints: new Map<string, Breakpoint>([['bp-fixed', fixed], ['bp-mover', mover]])
     };
     const resOmitted = await reresolveAnchors(sessionOmitted, {
+      targetChangeInFlight: () => false,
       logger: createMockLogger(),
       fileSystem: { readFile: vi.fn().mockResolvedValue('// 1\nwork();') }
     });
@@ -854,6 +865,7 @@ describe('Additional guards — launcher snapshot, removal rule, worker uniquene
       breakpoints: new Map<string, Breakpoint>([['bp-fixed', fixed], ['bp-mover2', mover2]])
     };
     const resThrowing = await reresolveAnchors(sessionThrowing, {
+      targetChangeInFlight: () => false,
       logger: createMockLogger(),
       fileSystem: { readFile: vi.fn().mockResolvedValue('// 1\nwork();') },
       selectPolicy: () => { throw new Error('unknown language'); }
@@ -868,6 +880,7 @@ describe('Additional guards — launcher snapshot, removal rule, worker uniquene
       breakpoints: new Map<string, Breakpoint>([['bp-unreadable', unreadable]])
     };
     const resUnreadable = await reresolveAnchors(sessionUnreadable, {
+      targetChangeInFlight: () => false,
       logger: createMockLogger(),
       fileSystem: { readFile: vi.fn().mockRejectedValue(new Error('ENOENT')) },
       selectPolicy: () => CppAdapterPolicy

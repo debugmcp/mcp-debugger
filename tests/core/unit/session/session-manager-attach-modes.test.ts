@@ -50,7 +50,7 @@ import { JavaAdapterFactory, JavaDebugAdapter } from '@debugmcp/adapter-java';
 import { JavascriptAdapterFactory, JavascriptDebugAdapter } from '@debugmcp/adapter-javascript';
 import { DartAdapterFactory, DartDebugAdapter } from '@debugmcp/adapter-dart';
 import { runFactsOf } from '../../../../src/session/run-facts.js';
-import { isForeignAttach } from '../../../../src/server/handlers/shared.js';
+import { isForeignAttach } from '../../../../src/session/target-source.js';
 import { createMockAdapterDependencies } from '../../../test-utils/helpers/adapter-dependencies.js';
 
 class TestableSessionManagerOperations extends SessionManagerOperations {

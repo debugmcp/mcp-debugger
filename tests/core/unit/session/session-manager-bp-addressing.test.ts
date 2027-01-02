@@ -146,6 +146,31 @@ describe('SessionManager - breakpoint addressing (#271)', () => {
       ]);
     });
 
+    it('replays local anchors under its own attach-shaped restart claim', async () => {
+      vi.mocked(dependencies.adapterRegistry.getFactoryMetadata).mockResolvedValue({
+        language: 'mock', displayName: 'Mock', version: '0.0.0', author: 'test', description: 'test',
+        modes: { launch: true, attach: 'spawn', attachBy: ['processId'], attachTargetCommandKeys: [] }
+      });
+      const session = await sessionManager.createSession({ language: DebugLanguage.MOCK, executablePath: 'python' });
+      await sessionManager.setBreakpoint(session.id, {
+        file: 'test.py', line: 3, requestedLine: 3, anchor: { statement: 'total = sum(prices)' }
+      });
+      await sessionManager.startDebugging(
+        session.id, 'attach://remote', undefined, { request: 'attach', processId: 42 } as never
+      );
+      await vi.runAllTimersAsync();
+      expect(sessionManager.getSession(session.id)?.run.attachLocality).toBeUndefined();
+      await terminate();
+
+      // The host copy moved the statement: a host read would move the breakpoint to 5.
+      stubFileContent('import x\nimport y\ndef f():\n    prices = load()\n    total = sum(prices)\n');
+      vi.mocked(dependencies.mockFileSystem.readFile).mockClear();
+      const result = await restart(session.id);
+
+      expect(result.success, result.error).toBe(true);
+      expect(result.data).toMatchObject({ anchorResolution: { moved: [{ from: 3, to: 5 }] } });
+    });
+
     // #1654 review, Major 2: a run whose target is not verified local is not
     // re-resolved against the file on this host, which may not be its source.
     it('keeps the lines of a run whose target is not verified local, and says why (#1654)', async () => {
@@ -205,7 +230,7 @@ describe('SessionManager - breakpoint addressing (#271)', () => {
       const bp = { id: 'bp-1', file: '/src/a.py', line: 3, verified: false, anchor: { statement: 'x = 1' } };
       const resolution = await reresolveAnchors(
         { breakpoints: new Map([[bp.id, bp]]), run },
-        { logger: dependencies.mockLogger, fileSystem: { readFile } }
+        { logger: dependencies.mockLogger, fileSystem: { readFile }, targetChangeInFlight: () => false }
       );
       expect(readFile).not.toHaveBeenCalled();
       expect(resolution).toEqual({
@@ -224,7 +249,7 @@ describe('SessionManager - breakpoint addressing (#271)', () => {
       const bp = { id: 'bp-1', file: '/src/a.py', line: 3, verified: false, anchor: { statement: 'x = 1' } };
       const resolution = await reresolveAnchors(
         { breakpoints: new Map([[bp.id, bp]]), run },
-        { logger: dependencies.mockLogger, fileSystem: { readFile } }
+        { logger: dependencies.mockLogger, fileSystem: { readFile }, targetChangeInFlight: () => false }
       );
       expect(readFile).toHaveBeenCalledWith('/src/a.py', 'utf8');
       expect(resolution?.moved).toEqual([expect.objectContaining({ from: 3, to: 2 })]);

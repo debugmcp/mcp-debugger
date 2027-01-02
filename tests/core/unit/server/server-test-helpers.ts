@@ -255,6 +255,14 @@ export function createMockToolContext(): DebugMcpServer {
     sessionManager: createMockSessionManager(createMockAdapterRegistry()),
     logger: createMockLogger()
   });
+  // Keep existing handler doubles on the test context only.
+  const readers = server['sourceProvider'];
+  for (const key of ['lineReader', 'buildStaleness'] as const) {
+    Object.defineProperty(server, key, {
+      get: () => readers[key],
+      set: value => Object.assign(readers, { [key]: value })
+    });
+  }
   return server;
 }
 

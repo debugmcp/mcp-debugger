@@ -132,6 +132,25 @@ describe('SessionManager - hot_reload (issue #876)', () => {
       expect(sessionManager.listBreakpoints(session.id)[0].line).toBe(2);
     });
 
+    it('withholds local anchors while another call changes the target', async () => {
+      const session = await createRunningSession();
+      await sessionManager.setBreakpoint(session.id, {
+        file: 'Foo.java', line: 1, requestedLine: 1, anchor: { statement: 'run();' }
+      });
+      vi.spyOn(sessionManager, 'targetChangeInFlight').mockImplementation(id => id === session.id);
+      vi.mocked(dependencies.mockFileSystem.readFile).mockClear();
+      vi.mocked(dependencies.mockFileSystem.readFile).mockResolvedValue('\nrun();');
+      dependencies.mockProxyManager.setDapRequestHandler(async (command) => command === 'redefineClasses'
+        ? { success: true, body: { redefinedCount: 1, redefined: ['example.Foo'] } }
+        : { success: true });
+
+      const result = await sessionManager.hotReload(session.id, { classesDir: '/classes' });
+      expect(result.success).toBe(true);
+      expect(dependencies.mockFileSystem.readFile).not.toHaveBeenCalledWith('Foo.java', 'utf8');
+      expect(result.anchorResolution).toMatchObject({ moved: [], stale: [{ line: 1, notReresolved: true }] });
+      expect(result.anchorResolution?.stale[0].reason).toBe("not re-resolved: the attach target's host is not known");
+    });
+
     // Issue #1654 (review round 2, the surviving mutant): on a remote attach the
     // host file is not read, and the answer says so, not that the anchors failed
     // to match the new source.

@@ -340,33 +340,30 @@ export async function handleGetSourceContext(ctx: ToolContext, args: { sessionId
     }
 
     // Check file exists for immediate feedback
-    const fileCheck = await ctx.fileChecker.checkExists(args.file);
+    const contextLines = args.linesContext ?? 5;
+    const { fileCheck, context: lineContext, note } = await ctx.targetSourceFor(args.sessionId)
+      .sourceContext(args.file, args.line, contextLines);
     if (!fileCheck.exists) {
-      throw ctx.fileNotFoundError('Source file', args.file, fileCheck);
+      const error = ctx.fileNotFoundError('Source file', args.file, fileCheck);
+      if (note) return failureResult(error.message, { file: args.file, line: args.line, note });
+      throw error;
     }
 
     ctx.logger.info(`Source context requested for session: ${args.sessionId}, file: ${fileCheck.effectivePath}, line: ${args.line}`);
-
-    // Get line context using the line reader
-    const contextLines = args.linesContext ?? 5; // Default to 5 lines of context
-    const lineContext = await ctx.lineReader.getLineContextResult(
-      fileCheck.effectivePath,
-      args.line,
-      { contextLines }
-    );
 
     if (!lineContext) {
       // File might be binary or unreadable
       return failureResult('Could not read source context. File may be binary or inaccessible.', {
         file: args.file,
-        line: args.line
+        line: args.line,
+        note
       });
     }
     if ('lineCount' in lineContext) {
       const { lineCount } = lineContext;
       return failureResult(
         `Line ${args.line} is out of range. The file has ${lineCount} ${lineCount === 1 ? 'line' : 'lines'}.`,
-        { file: args.file, line: args.line, lineCount }
+        { file: args.file, line: args.line, lineCount, note }
       );
     }
 
@@ -386,6 +383,7 @@ export async function handleGetSourceContext(ctx: ToolContext, args: { sessionId
       line: args.line,
       lineContent: lineContext.lineContent,
       surrounding: lineContext.surrounding,
+      note,
       contextLines: contextLines
     });
   } catch (error) {
