@@ -68,6 +68,23 @@ describe('createEngineTrace', () => {
     expect(readFileSync(file, 'utf8')).not.toContain('hunter2');
   });
 
+  it('keeps memory contents out of the file: readMemory and writeMemory data become a byte count', () => {
+    const file = tempFile();
+    const trace = createEngineTrace(file);
+    const secret = Buffer.from('PASSWORD=hunter2-in-working-storage').toString('base64');
+    trace.wire('in', { seq: 5, type: 'response', request_seq: 4, command: 'readMemory', success: true, body: { address: '0x7FF6', data: secret, unreadableBytes: 0 } });
+    trace.wire('out', { seq: 6, type: 'request', command: 'writeMemory', arguments: { memoryReference: '0x7FF6', offset: 2, data: secret } });
+    trace.wire('out', { seq: 7, type: 'request', command: 'readMemory', arguments: { memoryReference: '0x7FF6', offset: 0, count: 35 } });
+    trace.close();
+    const text = readFileSync(file, 'utf8');
+    expect(text).not.toContain(secret);
+    expect(text).not.toContain('hunter2');
+    const [read, write, request] = records(file);
+    expect(read).toMatchObject({ payload: { command: 'readMemory', success: true, request_seq: 4, body: { address: '0x7FF6', data: '<35 bytes>', unreadableBytes: 0 } } });
+    expect(write).toMatchObject({ payload: { command: 'writeMemory', arguments: { memoryReference: '0x7FF6', offset: 2, data: '<35 bytes>' } } });
+    expect(request).toMatchObject({ payload: { arguments: { memoryReference: '0x7FF6', offset: 0, count: 35 } } });
+  });
+
   it('stops at the byte cap with one truncation marker', () => {
     const file = tempFile();
     const trace = createEngineTrace(file, { maxBytes: 400 });

@@ -37,6 +37,27 @@ export const NOOP_ENGINE_TRACE: EngineTrace = {
   close: () => undefined
 };
 
+/**
+ * Memory contents travel base64-encoded (`readMemory` response `body.data`, `writeMemory`
+ * request `arguments.data`), where the value-shape redaction cannot see a secret held in
+ * the program's storage. The file keeps only their length; address, count, offset,
+ * unreadable bytes and success stay.
+ */
+function withoutMemoryContents(payload: unknown): unknown {
+  if (!payload || typeof payload !== 'object') return payload;
+  const message = payload as { type?: string; command?: string; body?: unknown; arguments?: unknown };
+  if (message.command !== 'readMemory' && message.command !== 'writeMemory') return payload;
+  const summarise = (holder: unknown): unknown => {
+    if (!holder || typeof holder !== 'object') return holder;
+    const data = (holder as { data?: unknown }).data;
+    if (typeof data !== 'string') return holder;
+    return { ...holder, data: `<${Buffer.from(data, 'base64').length} bytes>` };
+  };
+  return message.type === 'response'
+    ? { ...message, body: summarise(message.body) }
+    : { ...message, arguments: summarise(message.arguments) };
+}
+
 /** Return addresses are bigints; `JSON.stringify` throws on one. */
 function replacer(_key: string, value: unknown): unknown {
   return typeof value === 'bigint' ? `0x${value.toString(16)}` : value;
@@ -60,7 +81,7 @@ export function createEngineTrace(file: string | undefined, options: { maxBytes?
     if (stopped) return;
     let line: string;
     try {
-      line = JSON.stringify({ ts: new Date().toISOString(), conn, direction, payload: sanitizePayloadForLogging(payload) }, replacer) + '\n';
+      line = JSON.stringify({ ts: new Date().toISOString(), conn, direction, payload: sanitizePayloadForLogging(withoutMemoryContents(payload)) }, replacer) + '\n';
     } catch {
       // An unserialisable payload loses its one record.
       return;
