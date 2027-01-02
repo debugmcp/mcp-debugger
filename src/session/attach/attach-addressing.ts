@@ -43,24 +43,6 @@ export type AttachAddressingVerdict =
 /** `adapterConfig` keys that carry a debugger URI (dart, js-debug). */
 const URI_KEYS = ['vmServiceUri', 'websocketAddress'] as const;
 
-/**
- * `adapterConfig` keys that name an attach target on their own (issue #905):
- * the URI keys, Dart's service-info file, and a Flutter device id — `flutter
- * attach -d <id>` discovers the app on the device itself (issue #882). Beside
- * `processId` and `port`, these are what make `create_debug_session` attach
- * in the same call.
- */
-export const ADAPTER_CONFIG_TARGET_KEYS = [...URI_KEYS, 'vmServiceInfoFile', 'deviceId'] as const;
-
-/** Whether a request names an attach target at all; `host` alone never does. */
-export function namesAttachTarget(request: AttachAddressingRequest): boolean {
-  return (
-    given(request.processId) ||
-    given(request.port) ||
-    ADAPTER_CONFIG_TARGET_KEYS.some(key => given(request.adapterConfig?.[key]))
-  );
-}
-
 function given(value: unknown): boolean {
   return value !== undefined && value !== null && value !== '';
 }
@@ -156,8 +138,8 @@ export function classifyAttachAddressing(
 ): AttachAddressingVerdict {
   const accepted = modes?.attachBy;
   const { adapterConfig, ...topLevel } = request;
-  const { processId, error: conflict } = resolveAttachAddress(topLevel, adapterConfig, modes?.attachAliases, accepted);
-  const locality = attachLocalityOf({ ...request, processId });
+  const { processId, port, error: conflict } = resolveAttachAddress(topLevel, adapterConfig, modes);
+  const locality = attachLocalityOf({ ...request, processId, port });
   if (accepted === undefined) {
     return conflict ? { ok: false, error: conflict } : { ok: true, locality, declared: false, resolvedProcessId: processId };
   }
@@ -195,7 +177,7 @@ export function classifyAttachAddressing(
   }
   // Prefer the adapter's remedy for unsupported forms over an alias conflict.
   if (conflict) return { ok: false, error: conflict };
-  if (!given(processId) && !given(request.port) && !accepts('adapterConfig')) {
+  if (!given(processId) && !given(port) && !accepts('adapterConfig')) {
     return { ok: false, error: ErrorMessages.attachAddressingMissing(language, accepted) };
   }
   return { ok: true, locality, declared: true, resolvedProcessId: processId };
@@ -270,28 +252,42 @@ function aliasConflict(left: TargetPart, right: TargetPart): string | undefined 
 }
 
 /**
- * Check the original spellings and resolve the PID before either attach entry
- * merges adapterConfig. Retain raw values only for diagnostics.
+ * Resolve the original spellings before either attach entry merges adapterConfig.
+ * Record inline intent while reading each target. An unambiguous target wins
+ * over a key shared with launch, but both still participate in conflict checks.
  */
 export function resolveAttachAddress(
-  topLevel: Record<string, unknown> | undefined,
+  topLevel: { processId?: unknown; port?: unknown; host?: unknown } | undefined,
   adapterConfig: Record<string, unknown> = {},
-  aliases?: AdapterModes['attachAliases'],
-  accepted?: AdapterModes['attachBy']
-): { processId?: number; error?: string } {
+  modes?: Partial<AdapterModes>
+): { processId?: number; port?: number; error?: string; inlineAttach: boolean } {
+  const { attachAliases: aliases, attachBy: accepted, launchKeys } = modes ?? {};
+  // Explicit top-level targets always go through the controller, even on
+  // unsupported adapters. A bare host remains a modifier (#905).
+  let inlineAttach = false;
+  // A host can precede the endpoint in declaration order. Keep validation
+  // errors for explicit attaches, but finish deciding whether create attaches.
+  let error: string | undefined;
+  function nestedTarget(key: string): void {
+    if (modes?.attach !== 'none' && !launchKeys?.includes(key)) inlineAttach = true;
+  }
+  let port: number | undefined;
   // On a port-only adapter, leave nested processId to the transform and its ignored-key warning.
-  const ignoresPid = accepted && !accepted.includes('processId');
+  const ignoresPid = modes?.attach === 'none' || (accepted && !accepted.includes('processId'));
   const parts: TargetPart[] = [];
   let processId: number | undefined;
   for (const [name, value] of [
     ['processId', topLevel?.processId],
     ['adapterConfig.processId', Object.hasOwn(adapterConfig, 'processId') ? adapterConfig.processId : undefined]
   ] as const) {
-    if (ignoresPid || !given(value)) continue;
+    if (!given(value)) continue;
+    if (name === 'processId') inlineAttach = true;
+    if (ignoresPid) continue;
+    if (name !== 'processId') nestedTarget('processId');
     const part = targetPart(name, value, 'processId');
-    if (part.processId === undefined) return { error: ErrorMessages.attachProcessIdType(name, value) };
+    if (part.processId === undefined) return { inlineAttach, error: ErrorMessages.attachProcessIdType(name, value) };
     if (processId !== undefined && processId !== part.processId) {
-      return { error: ErrorMessages.attachAddressingConflict('processId', JSON.stringify(topLevel?.processId), JSON.stringify(value)) };
+      return { inlineAttach, error: ErrorMessages.attachAddressingConflict('processId', JSON.stringify(topLevel?.processId), JSON.stringify(value)) };
     }
     processId = part.processId;
     parts.push(part);
@@ -300,26 +296,36 @@ export function resolveAttachAddress(
     const outer = topLevel?.[key];
     const inner = Object.hasOwn(adapterConfig, key) ? adapterConfig[key] : undefined;
     if (given(outer) && given(inner) && !sameAddress(key, outer, inner)) {
-      return { error: ErrorMessages.attachAddressingConflict(key, JSON.stringify(outer), JSON.stringify(inner)) };
+      error ??= ErrorMessages.attachAddressingConflict(key, JSON.stringify(outer), JSON.stringify(inner));
     }
     const value = given(inner) ? inner : outer;
-    if (given(value)) parts.push(targetPart(given(inner) ? `adapterConfig.${key}` : key, value, key));
+    if (!given(value)) continue;
+    const part = targetPart(given(inner) ? `adapterConfig.${key}` : key, value, key);
+    if (key === 'port') {
+      if (given(outer)) inlineAttach = true;
+      if (!accepted || accepted.includes('port')) {
+        port = part.port;
+        if (given(inner)) nestedTarget(key);
+      }
+    }
+    parts.push(part);
   }
   for (const [alias, form] of Object.entries(aliases ?? {})) {
     if (form === 'processId' && ignoresPid) continue;
     const value = adapterConfig[alias];
     if (!Object.hasOwn(adapterConfig, alias) || !given(value)) continue;
-    if (form === 'host' && typeof value !== 'string') return { error: ErrorMessages.attachHostAliasType(alias) };
+    if (form !== 'host') nestedTarget(alias);
+    if (form === 'discovery') continue;
+    if (form === 'host' && typeof value !== 'string') error ??= ErrorMessages.attachHostAliasType(alias);
     const part = targetPart(`adapterConfig.${alias}`, value, form);
     if (form === 'processId') {
-      if (part.processId === undefined) return { error: ErrorMessages.attachProcessIdType(part.name, value) };
+      if (part.processId === undefined) error ??= ErrorMessages.attachProcessIdType(part.name, value);
       processId = part.processId;
     }
     for (const previous of parts) {
-      const error = aliasConflict(previous, part);
-      if (error) return { error };
+      error ??= aliasConflict(previous, part);
     }
     parts.push(part);
   }
-  return { processId };
+  return error ? { inlineAttach, error } : { processId, port, inlineAttach };
 }

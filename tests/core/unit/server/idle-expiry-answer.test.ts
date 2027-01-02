@@ -358,18 +358,20 @@ describe('what an agent sees of the idle policy (issue #1025, step 2)', () => {
       }
 
       it.each([
-        ['disabled mode', 'none', [], { processId: 42 }, /Attach mode is not implemented/],
-        ['PID', 'spawn', ['port'], { processId: 42 }, /processId.*port/],
-        ['port', 'spawn', ['processId'], { port: 5678 }, /port.*processId/],
-        ['remote PID', 'spawn', ['processId'], { processId: 42, host: 'remote' }, /not loopback/],
-        ['remote host', 'spawn', ['adapterConfig'], { host: 'remote', adapterConfig: { deviceId: 'dev' } }, /by host/],
-        ['URI alone', 'spawn', ['port'], { adapterConfig: { vmServiceUri: 'ws://localhost' } }, /needs.*port/],
-        ['invalid verification window', 'spawn', ['port'], { port: 5678, verifyTimeout: -1 }, /verifyTimeout/]
-      ] as const)('removes a session refused by the controller for %s', async (_, attach, forms, args, reason) => {
+        ['disabled mode', 'none', [], { processId: 42 }, /Attach mode is not implemented/, {}],
+        ['PID', 'spawn', ['port'], { processId: 42 }, /processId.*port/, {}],
+        ['port', 'spawn', ['processId'], { port: 5678 }, /port.*processId/, {}],
+        ['remote PID', 'spawn', ['processId'], { processId: 42, host: 'remote' }, /not loopback/, {}],
+        // An adapterConfig key addresses an attach only when the factory
+        // declares it (issue #1659), so these two rows declare theirs.
+        ['remote host', 'spawn', ['adapterConfig'], { host: 'remote', adapterConfig: { deviceId: 'dev' } }, /by host/, { deviceId: 'discovery' }],
+        ['URI alone', 'spawn', ['port'], { adapterConfig: { vmServiceUri: 'ws://localhost' } }, /needs.*port/, { vmServiceUri: 'uri' }],
+        ['invalid verification window', 'spawn', ['port'], { port: 5678, verifyTimeout: -1 }, /verifyTimeout/, {}]
+      ] as const)('removes a session refused by the controller for %s', async (_, attach, forms, args, reason, attachAliases) => {
         build();
         vi.mocked(dependencies.adapterRegistry.getFactoryMetadata).mockResolvedValue({
           language: 'mock', displayName: 'Mock', version: '1', author: 'test', description: 'test',
-          modes: { launch: true, attach, attachBy: [...forms] }
+          modes: { launch: true, attach, attachBy: [...forms], attachAliases }
         });
         const result = await expectRemoved(args, reason);
         if (attach === 'none') {

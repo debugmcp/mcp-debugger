@@ -194,7 +194,7 @@ export class AttachController {
     // Update to INITIALIZING state and set lifecycle to ACTIVE
     const previousEnding = session.ending;
     // The addressing verdict already accounts for a PID supplied alongside a port.
-    const requestedPort = attachConfig.port ?? attachAliasValue(adapterConfig, aliases, 'port');
+    const requestedPort = attachConfig.port ?? adapterConfig?.port ?? attachAliasValue(adapterConfig, aliases, 'port');
     const portAttach = requestedPort !== undefined && attachLocality !== 'pid';
     this.ctx.updateState(session, SessionState.INITIALIZING, { site: 'attach', event: 'start' });
     session.run.attachMode = true;

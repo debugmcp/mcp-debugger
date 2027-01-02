@@ -17,7 +17,8 @@ import type { AdapterModes, AttachAddressing, AttachMechanism, IAdapterFactory }
 import { MockAdapterFactory } from '@debugmcp/adapter-mock';
 import { PythonAdapterFactory } from '@debugmcp/adapter-python';
 import { RubyAdapterFactory } from '@debugmcp/adapter-ruby';
-import { JavascriptAdapterFactory } from '@debugmcp/adapter-javascript';
+import { createMockAdapterDependencies } from '../../test-utils/helpers/adapter-dependencies.js';
+import { JavascriptAdapterFactory, JavascriptDebugAdapter } from '@debugmcp/adapter-javascript';
 import { RustAdapterFactory } from '@debugmcp/adapter-rust';
 import { GoAdapterFactory } from '@debugmcp/adapter-go';
 import { JavaAdapterFactory } from '@debugmcp/adapter-java';
@@ -50,7 +51,7 @@ const PINNED: Record<string, PinnedAttach> = {
   dotnet: { attach: 'spawn', attachBy: ['processId'], hints: ['port'], testRunners: undefined },
   cpp: { attachAliases: { pid: 'processId' }, attach: 'spawn', attachBy: ['processId'], hints: ['port'], testRunners: undefined },
   cobol: { attachAliases: { pid: 'processId' }, attach: 'spawn', attachBy: ['processId'], hints: ['port'], testRunners: undefined },
-  dart: { attachAliases: { vmServiceUri: 'uri', vmServiceInfoFile: 'opaque' }, attach: 'spawn', attachBy: ['port', 'adapterConfig'], hints: ['processId'], testRunners: undefined },
+  dart: { attachAliases: { vmServiceUri: 'uri', vmServiceInfoFile: 'opaque', deviceId: 'discovery' }, attach: 'spawn', attachBy: ['port', 'adapterConfig'], hints: ['processId'], testRunners: undefined },
   go: { attach: 'spawn', attachBy: ['processId'], hints: ['port'], testRunners: undefined },
   rust: { attach: 'none', attachBy: undefined, hints: [], testRunners: undefined },
   mock: { attach: 'none', attachBy: undefined, hints: [], testRunners: undefined }
@@ -79,6 +80,11 @@ function modesOf(language: string): AdapterModes | undefined {
 describe('attach-addressing contract (issue #903)', () => {
   it('pins every known language and nothing else', () => {
     expect(Object.keys(FACTORIES).sort()).toEqual(LANGUAGES.slice().sort());
+  });
+
+  it('shares the JavaScript launch keys with the adapter (#1659)', () => {
+    const adapter = new JavascriptDebugAdapter(createMockAdapterDependencies());
+    expect(modesOf('javascript')?.launchKeys).toBe(adapter.supportedLaunchKeys);
   });
 
   describe.each(LANGUAGES)('%s', (language) => {

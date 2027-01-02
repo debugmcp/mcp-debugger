@@ -5,7 +5,7 @@
 import { describe, it, expect } from 'vitest';
 import { JavascriptAdapterFactory } from '@debugmcp/adapter-javascript';
 import type { AdapterModes } from '@debugmcp/shared';
-import { resolveAttachAddress, attachLocalityOf, attachPortHost, classifyAttachAddressing, namesAttachTarget } from '../../../../src/session/attach/attach-addressing.js';
+import { resolveAttachAddress, attachLocalityOf, attachPortHost, classifyAttachAddressing } from '../../../../src/session/attach/attach-addressing.js';
 
 const PORT_ONLY: AdapterModes = {
   launch: true,
@@ -61,8 +61,8 @@ describe('declared processId aliases (#1656)', () => {
   });
 
   it.each([' 42', '42 ', ' 042 '])('trims %j for every PID spelling', value => {
-    expect(resolveAttachAddress({ processId: value }, { processId: value, target: value }, aliases))
-      .toEqual({ processId: 42 });
+    expect(resolveAttachAddress({ processId: value }, { processId: value, target: value }, { attachAliases: aliases }))
+      .toMatchObject({ processId: 42, inlineAttach: true });
   });
 
   it.each(['42.0', '1e3', '0x2a', true, false, Number.MAX_SAFE_INTEGER + 1, '9007199254740993'])(
@@ -81,7 +81,7 @@ describe('declared processId aliases (#1656)', () => {
 
   it('bounds the value shown for an invalid alias', () => {
     const target = 'abc'.repeat(1000) + 'tail';
-    const { error } = resolveAttachAddress({}, { target }, aliases);
+    const { error } = resolveAttachAddress({}, { target }, { attachAliases: aliases });
     expect(error).toContain('adapterConfig.target must be a positive safe integer; received "abc');
     expect(error?.split('received ')[1]).toHaveLength(64);
     expect(error?.endsWith('…"')).toBe(true);
@@ -89,18 +89,18 @@ describe('declared processId aliases (#1656)', () => {
   });
 
   it('compares all three forms numerically and ignores an empty alias', () => {
-    expect(resolveAttachAddress({ processId: '042' }, { processId: 42, target: '0042' }, aliases).error).toBeUndefined();
-    expect(resolveAttachAddress({}, { target: '' }, aliases).error).toBeUndefined();
+    expect(resolveAttachAddress({ processId: '042' }, { processId: 42, target: '0042' }, { attachAliases: aliases }).error).toBeUndefined();
+    expect(resolveAttachAddress({}, { target: '' }, { attachAliases: aliases }).error).toBeUndefined();
   });
 
   it('compares decimal strings and numbers only for declared aliases', () => {
-    expect(resolveAttachAddress({ processId: 42 }, { target: '42' }, aliases).error).toBeUndefined();
+    expect(resolveAttachAddress({ processId: 42 }, { target: '42' }, { attachAliases: aliases }).error).toBeUndefined();
     expect(resolveAttachAddress({ processId: 42 }, { target: 99 }).error).toBeUndefined();
-    expect(resolveAttachAddress({ processId: 42 }, { target: 99 }, aliases).error).toContain('name different targets');
+    expect(resolveAttachAddress({ processId: 42 }, { target: 99 }, { attachAliases: aliases }).error).toContain('name different targets');
   });
 
   it.each(['bad', '4 2', '1e2', 0, -1, 1.5, true, 1e21])('rejects invalid target %j alone by name', target => {
-    expect(resolveAttachAddress({}, { target }, aliases).error).toContain('adapterConfig.target');
+    expect(resolveAttachAddress({}, { target }, { attachAliases: aliases }).error).toContain('adapterConfig.target');
   });
 });
 
@@ -109,12 +109,12 @@ describe('attach host precedence (#1617)', () => {
 
   it('checks a declared host against the inspector URI (#1352)', () => {
     const websocketAddress = 'ws://remote.example:9229/id';
-    expect(resolveAttachAddress({}, { address: 'other', websocketAddress }, aliases).error).toContain('name different targets');
-    expect(resolveAttachAddress({}, { address: 'REMOTE.example', websocketAddress }, aliases).error).toBeUndefined();
+    expect(resolveAttachAddress({}, { address: 'other', websocketAddress }, { attachAliases: aliases }).error).toContain('name different targets');
+    expect(resolveAttachAddress({}, { address: 'REMOTE.example', websocketAddress }, { attachAliases: aliases }).error).toBeUndefined();
   });
 
   it.each(['', null, undefined])('treats an empty host as absent in %j', host => {
-    expect(resolveAttachAddress({ host }, { address: 'remote.example' }, aliases).error).toBeUndefined();
+    expect(resolveAttachAddress({ host }, { address: 'remote.example' }, { attachAliases: aliases }).error).toBeUndefined();
   });
 
   it.each([
@@ -234,25 +234,25 @@ describe('attachLocalityOf', () => {
   });
 });
 
-describe('namesAttachTarget (issue #905)', () => {
-  it('is true for a port, a processId, or an adapterConfig URI / info-file key', () => {
-    expect(namesAttachTarget({ port: 5678 })).toBe(true);
-    expect(namesAttachTarget({ processId: 7 })).toBe(true);
-    expect(namesAttachTarget({ processId: '7' })).toBe(true);
-    expect(namesAttachTarget({ adapterConfig: { vmServiceUri: 'ws://127.0.0.1:8181/tok=/ws' } })).toBe(true);
-    expect(namesAttachTarget({ adapterConfig: { websocketAddress: 'ws://127.0.0.1:9229/uuid' } })).toBe(true);
-    expect(namesAttachTarget({ adapterConfig: { vmServiceInfoFile: '/tmp/vm.json' } })).toBe(true);
-    // A Flutter device id alone: `flutter attach -d <id>` discovers the app (issue #882).
-    expect(namesAttachTarget({ adapterConfig: { deviceId: 'emulator-5554' } })).toBe(true);
+describe('inline attach selection (#1659)', () => {
+  it('leaves a bare host, empty values and undeclared aliases on launch', () => {
+    expect(resolveAttachAddress({ host: 'localhost', processId: '' }, { pid: 42, port: null }, PID_ONLY).inlineAttach).toBe(false);
+    expect(resolveAttachAddress({}, { target: '' }, { attachAliases: { target: 'uri' } }).inlineAttach).toBe(false);
+    expect(resolveAttachAddress({}, { port: 42 }, PID_ONLY).inlineAttach).toBe(false);
+    expect(classifyAttachAddressing('example', { adapterConfig: { port: 42 } }, PID_ONLY).ok).toBe(false);
+    expect(resolveAttachAddress({}, { processId: 42 }, { attach: 'none' }).inlineAttach).toBe(false);
   });
 
-  it('is false for a host alone, an empty processId, or an adapterConfig without a target key', () => {
-    expect(namesAttachTarget({})).toBe(false);
-    expect(namesAttachTarget({ host: '127.0.0.1' })).toBe(false);
-    expect(namesAttachTarget({ processId: '' })).toBe(false);
-    expect(namesAttachTarget({ adapterConfig: { pid: 42 } })).toBe(false);
-    expect(namesAttachTarget({ adapterConfig: { processId: 42 } })).toBe(false);
-    expect(namesAttachTarget({ adapterConfig: { pathMappings: [], vmServiceUri: '' } })).toBe(false);
-    expect(namesAttachTarget({ adapterConfig: { deviceId: '' } })).toBe(false);
+  it('uses the nested port for the same addressing gate and locality', () => {
+    expect(classifyAttachAddressing('example', { adapterConfig: { port: 1234, host: 'remote' } }, PORT_ONLY))
+      .toMatchObject({ ok: true, locality: 'remote' });
+  });
+
+  it('lets an explicit target override a shared launch key', () => {
+    const modes = new JavascriptAdapterFactory().getMetadata().modes;
+    expect(resolveAttachAddress({ port: 9229 }, { attachSimplePort: 9229 }, modes))
+      .toMatchObject({ inlineAttach: true });
+    expect(resolveAttachAddress({}, { address: 'remote' }, modes).inlineAttach).toBe(false);
+    expect(resolveAttachAddress({ port: 9229 }, { address: 'remote' }, modes).inlineAttach).toBe(true);
   });
 });
