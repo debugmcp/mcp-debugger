@@ -396,6 +396,60 @@ describe('set_breakpoint statement anchors (#271)', () => {
       expect(content.anchor).toEqual({ statement: 'return total' });
     });
 
+    // Issue #1654: a command list under adapterConfig (CodeLLDB's
+    // processCreateCommands) chose the target, so the PID does not make it
+    // local. attach_to_process records that as an attach of unknown locality;
+    // a direct start_debugging attach (attachMode false) records the same
+    // locality. Both are gated as a remote target is, though the file is here.
+    describe.each([
+      ['attach_to_process', { attachMode: true, attachLocality: 'unknown' }],
+      ['a direct start_debugging attach', { programOwnership: 'borrowed', attachLocality: 'unknown' }]
+    ] as const)('an attach target chosen by a command list, through %s (#1654)', (_, run) => {
+      function targetChosenByCommands(): void {
+        mockSessionManager.getSession.mockReturnValue({ id: 'test-session', state: 'paused', sessionLifecycle: 'active', run });
+        vi.mocked(mockDependencies.fileSystem.pathExists).mockResolvedValue(true);
+      }
+
+      it('refuses statement addressing as on a remote attach, though the file is on this host', async () => {
+        attachSession('remote');
+        const remote = JSON.parse((await callSetBreakpoint({ statement: 'return total' })).content[0].text);
+        targetChosenByCommands();
+        const content = JSON.parse((await callSetBreakpoint({ statement: 'return total' })).content[0].text);
+
+        expect(remote).toMatchObject({ success: false, state: 'paused' });
+        expect(content).toEqual({
+          success: false,
+          error:
+            "statement addressing is not supported for an attach session whose target host is not known " +
+            "(the debuggee's loaded source may differ from the file on the mcp-debugger host); " +
+            'use line addressing (file and line, without statement) instead.',
+          state: 'paused'
+        });
+        expect(mockSessionManager.setBreakpoint).not.toHaveBeenCalled();
+      });
+
+      it('does not check expectedContent, and omits content and context, as on a remote attach', async () => {
+        attachSession('remote');
+        const remote = JSON.parse((await callSetBreakpoint({ line: 6, expectedContent: 'does not even match' })).content[0].text);
+        targetChosenByCommands();
+        const content = JSON.parse((await callSetBreakpoint({ line: 6, expectedContent: 'does not even match' })).content[0].text);
+
+        for (const answer of [remote, content]) {
+          expect(answer).toMatchObject({ success: true, line: 6 });
+          expect(answer.content).toBeUndefined();
+          expect(answer.context).toBeUndefined();
+        }
+        expect(content.warning).toBe(
+          "expectedContent was not checked: the attach target's host is not known. " +
+          'The breakpoint was requested at /path/to/test.py:6 by line addressing; ' +
+          'verified, line, boundFile, boundLine and message say whether and where it is bound.'
+        );
+        expect(content.note).toBe(
+          "content and context omitted: the target host of this attach is not known, so the host file may not be the debuggee's source"
+        );
+      });
+    });
+
     it('allows expectedContent on a local attach whose file is on this host, and still rejects mismatches', async () => {
       attachSession('pid');
       vi.mocked(mockDependencies.fileSystem.pathExists).mockResolvedValue(true);

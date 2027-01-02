@@ -1064,6 +1064,28 @@ export const ErrorMessages = {
     `the request named neither processId nor port.`,
 
   /**
+   * The attach answer's message when commands the factory declares as
+   * choosing the target (`attachTargetCommandKeys`, issue #1654) were given:
+   * the engine debugs what they connect to, so the PID is not named as fact.
+   * Used in: src/session/attach/attach-controller.ts
+   * @param keys - The declared keys the request gave a value
+   */
+  attachedToTargetChosenBy: (keys: readonly string[]) =>
+    `Attached to the target chosen by ${keys.join(' and ')}`,
+
+  /**
+   * Warning beside that message, on the attach answer and on a direct
+   * start_debugging attach (issue #1654). Names the keys, never the commands.
+   * Used in: src/session/attach/attach-controller.ts, src/session/launch/proxy-launcher.ts
+   * @param keys - The declared keys the request gave a value
+   * @param processId - The processId the request addressed, if any
+   */
+  attachTargetChosenByCommands: (keys: readonly string[], processId: number | undefined) =>
+    `${keys.join(' and ')} chose the attach target: ` +
+    `${processId !== undefined ? `process PID ${processId}` : 'the processId given'} may not be the process being debugged, ` +
+    `and the target's host is not known, so files on this host are not taken as its source`,
+
+  /**
    * Error message for an attach whose adapterConfig repeats an addressing key
    * of the top-level request with another value (issue #1537, review round 2)
    * Occurs when: attach_to_process carries processId, port or host at the top

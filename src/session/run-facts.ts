@@ -75,7 +75,11 @@ export interface RunFacts {
    * `INITIALIZING` (issue #1585).
    */
   launchReadinessCeilingReached?: boolean;
-  /** Where an attach's target lives; undefined for a launch. */
+  /**
+   * Where an attach's target lives; undefined for a launch, and for a direct
+   * start_debugging attach unless a command list chose its target ('unknown',
+   * issue #1654).
+   */
   targetLocality: Run['attachLocality'];
   /**
    * What the launch ran, after the adapter's transform. Undefined before a

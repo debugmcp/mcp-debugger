@@ -484,7 +484,9 @@ export class DebugMcpServer implements ToolContext {
     // attach's target too.
     const session = this.sessionManager.getSession(sessionId);
     const run = session ? runFactsOf(session, (id) => this.sessionManager.getSession(id)) : undefined;
-    if (run?.attached) {
+    // A direct start_debugging attach whose target a command list chose is
+    // read here as the attach it is (issue #1654); any other is a launch.
+    if (run?.attached || (run && isForeignAttach(run))) {
       const local = !isForeignAttach(run);
       let detail: string | undefined;
       if (local) {

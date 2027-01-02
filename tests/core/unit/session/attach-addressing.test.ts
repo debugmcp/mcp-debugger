@@ -4,6 +4,8 @@
  */
 import { describe, it, expect } from 'vitest';
 import { JavascriptAdapterFactory } from '@debugmcp/adapter-javascript';
+import { CppAdapterFactory } from '@debugmcp/adapter-cpp';
+import { CobolAdapterFactory } from '@debugmcp/adapter-cobol';
 import type { AdapterModes } from '@debugmcp/shared';
 import { resolveAttachAddress, attachLocalityOf, attachPortHost, classifyAttachAddressing } from '../../../../src/session/attach/attach-addressing.js';
 
@@ -231,6 +233,62 @@ describe('attachLocalityOf', () => {
     expect(attachLocalityOf({ adapterConfig: { vmServiceUri: 'not a uri' } })).toBe('unknown');
     expect(attachLocalityOf({ adapterConfig: { vmServiceInfoFile: '/tmp/info.json' } })).toBe('unknown');
     expect(attachLocalityOf({})).toBe('unknown');
+  });
+});
+
+describe('an attach target chosen by a command list (#1654)', () => {
+  const cpp = new CppAdapterFactory().getMetadata().modes;
+  const cobol = new CobolAdapterFactory().getMetadata().modes;
+  const commands = ['gdb-remote 127.0.0.1:1234'];
+
+  it.each([['cpp', cpp], ['cobol', cobol]] as const)('%s reports processCreateCommands and leaves the target unverified', (language, modes) => {
+    const request = { processId: 42, adapterConfig: { processCreateCommands: commands } };
+    expect(resolveAttachAddress({ processId: 42 }, request.adapterConfig, modes))
+      .toEqual({ processId: 42, port: undefined, inlineAttach: true, targetChosenBy: ['processCreateCommands'] });
+    expect(classifyAttachAddressing(language, request, modes)).toEqual({
+      ok: true, locality: 'unknown', declared: true, resolvedProcessId: 42, targetChosenBy: ['processCreateCommands']
+    });
+  });
+
+  it('reads the key at the top level too, where a direct start_debugging attach puts it', () => {
+    const dapLaunchArgs: Record<string, unknown> = { request: 'attach', processId: 42, processCreateCommands: commands };
+    expect(resolveAttachAddress(dapLaunchArgs, {}, cpp).targetChosenBy)
+      .toEqual(['processCreateCommands']);
+  });
+
+  it('keeps the host and port of the same request from making it local again', () => {
+    const request = { processId: 42, adapterConfig: { port: 1234, host: '127.0.0.1', processCreateCommands: commands } };
+    expect(classifyAttachAddressing('cpp', request, cpp)).toMatchObject({ ok: true, locality: 'unknown' });
+  });
+
+  it.each([
+    ['an empty list', { processCreateCommands: [] }],
+    ['an absent key', {}],
+    ['null', { processCreateCommands: null }],
+    ['an empty string', { processCreateCommands: '' }],
+    ['initCommands (measured: the attach to the PID wins)', { initCommands: commands }],
+    ['targetCreateCommands (measured: the engine refuses the attach)', { targetCreateCommands: commands }],
+    ['preRunCommands (not measured)', { preRunCommands: commands }],
+    ['postRunCommands (not measured)', { postRunCommands: commands }]
+  ])('changes nothing for %s', (_, adapterConfig) => {
+    const baseline = classifyAttachAddressing('cpp', { processId: 42 }, cpp);
+    expect(baseline).toEqual({ ok: true, locality: 'pid', declared: true, resolvedProcessId: 42 });
+    expect(classifyAttachAddressing('cpp', { processId: 42, adapterConfig }, cpp)).toEqual(baseline);
+    expect(resolveAttachAddress({ processId: 42 }, adapterConfig, cpp))
+      .toEqual(resolveAttachAddress({ processId: 42 }, {}, cpp));
+  });
+
+  it('changes nothing on a language that does not declare the key', () => {
+    const js = new JavascriptAdapterFactory().getMetadata().modes;
+    const adapterConfig = { processCreateCommands: commands };
+    expect(classifyAttachAddressing('javascript', { processId: 42, adapterConfig }, js))
+      .toEqual(classifyAttachAddressing('javascript', { processId: 42 }, js));
+    expect(classifyAttachAddressing('cpp', { processId: 42, adapterConfig }, PID_ONLY))
+      .toEqual({ ok: true, locality: 'pid', declared: true, resolvedProcessId: 42 });
+  });
+
+  it('does not make a launch-mode creation attach by itself', () => {
+    expect(resolveAttachAddress({}, { processCreateCommands: commands }, cpp).inlineAttach).toBe(false);
   });
 });
 

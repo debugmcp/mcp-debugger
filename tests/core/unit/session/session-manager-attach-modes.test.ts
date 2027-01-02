@@ -423,6 +423,120 @@ describe('SessionManagerOperations attach modes', () => {
   });
 
   describe.each([
+    [DebugLanguage.CPP, new CppAdapterFactory(), CppDebugAdapter],
+    [DebugLanguage.COBOL, new CobolAdapterFactory(), CobolDebugAdapter]
+  ] as const)('%s attach target chosen by processCreateCommands (#1654)', (language, factory, Adapter) => {
+    const commands = ['gdb-remote 127.0.0.1:1234'];
+    const chosen =
+      'processCreateCommands chose the attach target: process PID 42 may not be the process being debugged, ' +
+      "and the target's host is not known, so files on this host are not taken as its source";
+    const extras = language === DebugLanguage.COBOL ? { manifestDirs: ['.'] } : {};
+    let adapter: CppDebugAdapter | CobolDebugAdapter;
+    beforeEach(() => {
+      adapter = new Adapter(createMockAdapterDependencies());
+      useAttachAdapter(adapter);
+      expect(mockSession.language).toBe(language);
+      vi.mocked(mockDependencies.adapterRegistry.getFactoryMetadata).mockResolvedValue(factory.getMetadata());
+    });
+
+    it('does not claim the PID, says why, and leaves the target unverified', async () => {
+      const result = await operations.attachToProcess(mockSession.id, {
+        processId: 42, stopOnEntry: false, adapterConfig: { processCreateCommands: commands, ...extras }
+      });
+      expect(result.success, result.error).toBe(true);
+      expect(result.data?.message).toBe('Attached to the target chosen by processCreateCommands');
+      expect(result.data?.warning).toBe(chosen);
+      expect(result.data?.warning).not.toContain('gdb-remote');
+      expect(mockSession.run.attachLocality).toBe('unknown');
+      const run = runFactsOf(mockSession, () => undefined);
+      expect(run).toMatchObject({ attached: true, targetLocality: 'unknown' });
+      expect(isForeignAttach(run)).toBe(true);
+      // The engine still receives the commands and the PID.
+      expect(mockProxyManager.start).toHaveBeenCalledWith(expect.objectContaining({
+        launchConfig: expect.objectContaining({ pid: 42, processCreateCommands: commands })
+      }));
+    });
+
+    it('is not made local again by a loopback host and port beside it', async () => {
+      const result = await operations.attachToProcess(mockSession.id, {
+        processId: 42, stopOnEntry: false,
+        adapterConfig: { processCreateCommands: commands, host: '127.0.0.1', port: 1234, ...extras }
+      });
+      expect(result.success, result.error).toBe(true);
+      expect(result.data?.message).toBe('Attached to the target chosen by processCreateCommands');
+      expect(mockSession.run.attachLocality).toBe('unknown');
+    });
+
+    it.each([
+      ['an empty list', { processCreateCommands: [] }],
+      ['initCommands', { initCommands: commands }]
+    ])('changes nothing for %s', async (_, adapterConfig) => {
+      const result = await operations.attachToProcess(mockSession.id, {
+        processId: 42, stopOnEntry: false, adapterConfig: { ...adapterConfig, ...extras }
+      });
+      expect(result.success, result.error).toBe(true);
+      expect(result.data?.message).toBe('Attached to process PID 42');
+      expect(result.data?.warning).toBeUndefined();
+      expect(mockSession.run.attachLocality).toBe('pid');
+    });
+
+    it.each([
+      ['adapterLaunchConfig', { dapLaunchArgs: { request: 'attach' as const, processId: 42 }, adapterLaunchConfig: { processCreateCommands: commands, ...extras } }],
+      ['dapLaunchArgs', { dapLaunchArgs: { request: 'attach' as const, processId: 42, processCreateCommands: commands, ...extras } }]
+    ])('records the same fact for a direct start_debugging attach with the key in %s', async (_, request) => {
+      // Already while the adapter is acquired, as attach_to_process records it (#1623).
+      let duringAcquisition: ReturnType<typeof runFactsOf> | undefined;
+      vi.mocked(mockDependencies.adapterRegistry.create).mockImplementation(async () => {
+        duringAcquisition = runFactsOf(mockSession, () => undefined);
+        return adapter;
+      });
+      await internals(operations).proxyLauncher.start(mockSession, { scriptPath: 'attach://remote', ...request });
+      expect(duringAcquisition && isForeignAttach(duringAcquisition)).toBe(true);
+      expect(mockSession.run.attachLocality).toBe('unknown');
+      expect(mockSession.run.launchConfigNotices).toContain(chosen);
+      expect(isForeignAttach(runFactsOf(mockSession, () => undefined))).toBe(true);
+    });
+
+    it.each([
+      ['a non-empty list', commands, true],
+      ['an empty list', [], false]
+    ])('answers start_debugging attach-shaped with %s through the launcher', async (_, list, chosenByCommands) => {
+      const ops = operations as unknown as { launchReadyCeilingMs: number; launchHoldMs: number };
+      ops.launchReadyCeilingMs = 20;
+      ops.launchHoldMs = 5;
+      mockSession.run.attachLocality = 'pid';
+      const result = await operations.startDebugging(
+        mockSession.id, 'attach://remote', undefined,
+        { request: 'attach', processId: 42 } as never,
+        undefined,
+        { processCreateCommands: list, ...extras }
+      );
+      expect(result.success, result.error).toBe(true);
+      const run = runFactsOf(mockSession, () => undefined);
+      if (chosenByCommands) {
+        expect(mockSession.run.attachLocality).toBe('unknown');
+        expect(isForeignAttach(run)).toBe(true);
+        expect(result.data?.warning).toContain(chosen);
+      } else {
+        expect(mockSession.run.attachLocality).toBeUndefined();
+        expect(isForeignAttach(run)).toBe(false);
+        expect(result.data?.warning ?? '').not.toContain('chose the attach target');
+      }
+    });
+
+    it('records nothing for a direct start_debugging attach with an empty list', async () => {
+      await internals(operations).proxyLauncher.start(mockSession, {
+        scriptPath: 'attach://remote',
+        dapLaunchArgs: { request: 'attach', processId: 42 },
+        adapterLaunchConfig: { processCreateCommands: [], ...extras }
+      });
+      expect(mockSession.run.attachLocality).toBeUndefined();
+      expect(mockSession.run.launchConfigNotices ?? []).not.toContain(chosen);
+      expect(isForeignAttach(runFactsOf(mockSession, () => undefined))).toBe(false);
+    });
+  });
+
+  describe.each([
     [DebugLanguage.JAVA, 'hostName', new JavaAdapterFactory(), JavaDebugAdapter],
     [DebugLanguage.JAVASCRIPT, 'address', new JavascriptAdapterFactory(), JavascriptDebugAdapter]
   ] as const)('%s attach host alias %s (#1352)', (language, key, factory, Adapter) => {

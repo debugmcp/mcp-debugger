@@ -230,6 +230,18 @@ export interface AdapterModes {
   launchKeys?: readonly string[];
 
   /**
+   * adapterConfig keys whose commands can choose the attach target by
+   * themselves (issue #1654): given a non-empty value, the engine debugs
+   * whatever those commands connect to, and the addressed processId may not be
+   * that process (CodeLLDB's `processCreateCommands`, e.g. `gdb-remote
+   * host:port`). The core then records the target's locality as unknown and
+   * does not report the PID as what it attached to. A key named here is not a
+   * target alias: it does not make a creation attach by itself. Absent means
+   * none.
+   */
+  attachTargetCommandKeys?: readonly string[];
+
+  /**
    * One-line remedies the core quotes when a request uses a top-level form
    * this adapter does not accept: `processId` for a port-only language
    * ("start the JVM with -agentlib:jdwp=… and pass that port"), `port` for a

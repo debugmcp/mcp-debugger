@@ -146,9 +146,14 @@ export async function readLineContext(
  * attach — by `processId` or to a loopback endpoint — is not foreign, and
  * neither is any launch. The one spelling for the breakpoint echo, the
  * stale-build check and the server's breakpoint path resolution.
+ *
+ * A direct start_debugging attach is read as a launch (`attached` is false),
+ * except when it records a locality: only one whose target a command list
+ * chose does, as unknown (issue #1654), and it is then foreign too.
  */
 export function isForeignAttach(run: Pick<RunFacts, 'attached' | 'targetLocality'>): boolean {
-  return run.attached && run.targetLocality !== 'pid' && run.targetLocality !== 'loopback';
+  const recorded = run.attached || run.targetLocality !== undefined;
+  return recorded && run.targetLocality !== 'pid' && run.targetLocality !== 'loopback';
 }
 
 /**

@@ -178,6 +178,9 @@ export class AttachController {
     }
     const processId = verdict.resolvedProcessId;
     const attachLocality = verdict.locality;
+    // Commands under adapterConfig chose the target (issue #1654): the PID is
+    // not what the engine attaches to, and no endpoint of this request is.
+    const targetChosenBy = verdict.targetChosenBy;
 
     if (session.proxyManager) {
       this.ctx.logger.warn(
@@ -195,7 +198,9 @@ export class AttachController {
     const previousEnding = session.ending;
     // The addressing verdict already accounts for a PID supplied alongside a port.
     const requestedPort = attachConfig.port ?? adapterConfig?.port ?? attachAliasValue(adapterConfig, aliases, 'port');
-    const portAttach = requestedPort !== undefined && attachLocality !== 'pid';
+    // A PID names the target; so do target commands, which no port of this
+    // request can then make local again (issue #1654).
+    const portAttach = requestedPort !== undefined && processId === undefined && targetChosenBy === undefined;
     this.ctx.updateState(session, SessionState.INITIALIZING, { site: 'attach', event: 'start' });
     session.run.attachMode = true;
     // A breakpoint can arrive during adapter acquisition. A bare port does
@@ -503,7 +508,9 @@ export class AttachController {
         : ['vmServiceUri', 'websocketAddress']
           .map((key) => adapterConfig?.[key])
           .find((value): value is string => typeof value === 'string' && value !== '');
-      const attachedTo = processId
+      const attachedTo = targetChosenBy
+        ? ErrorMessages.attachedToTargetChosenBy(targetChosenBy)
+        : processId
         ? `Attached to process PID ${processId}`
         : portAttach
           ? portHost
@@ -545,7 +552,11 @@ export class AttachController {
       session.run.attachForwardedUnknownConfigKeys = undefined;
       session.run.attachTransformNotices = undefined;
       const attachWithheldWarning = buildWithheldBreakpointLaunchWarning(session);
-      const warningParts: string[] = [...resync.warnings];
+      // What the attach did not observe comes first: which process it debugs.
+      const warningParts: string[] = [
+        ...(targetChosenBy ? [ErrorMessages.attachTargetChosenByCommands(targetChosenBy, processId)] : []),
+        ...resync.warnings
+      ];
       if (attachWithheldWarning) {
         warningParts.push(attachWithheldWarning);
       }

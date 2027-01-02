@@ -32,6 +32,8 @@ interface PinnedAttach {
   attachAliases?: AdapterModes['attachAliases'];
   attach: AttachMechanism;
   attachBy: readonly AttachAddressing[] | undefined;
+  /** adapterConfig keys whose commands choose the attach target themselves (#1654); undefined means none. */
+  targetCommandKeys?: readonly string[];
   /** Which hints the declaration carries; a form the adapter lacks needs one. */
   hints: readonly ('processId' | 'port')[];
   /** The test-runner presets `start_debugging { testRunner }` accepts (issue #985); undefined means none. */
@@ -49,8 +51,8 @@ const PINNED: Record<string, PinnedAttach> = {
   javascript: { attachAliases: { address: 'host', attachSimplePort: 'port', websocketAddress: 'uri' }, attach: 'spawn', attachBy: ['processId', 'port', 'adapterConfig'], hints: [], testRunners: undefined },
   java: { attach: 'spawn', attachBy: ['port'], attachAliases: { hostName: 'host' }, hints: ['processId'], testRunners: undefined },
   dotnet: { attach: 'spawn', attachBy: ['processId'], hints: ['port'], testRunners: undefined },
-  cpp: { attachAliases: { pid: 'processId' }, attach: 'spawn', attachBy: ['processId'], hints: ['port'], testRunners: undefined },
-  cobol: { attachAliases: { pid: 'processId' }, attach: 'spawn', attachBy: ['processId'], hints: ['port'], testRunners: undefined },
+  cpp: { attachAliases: { pid: 'processId' }, attach: 'spawn', attachBy: ['processId'], targetCommandKeys: ['processCreateCommands'], hints: ['port'], testRunners: undefined },
+  cobol: { attachAliases: { pid: 'processId' }, attach: 'spawn', attachBy: ['processId'], targetCommandKeys: ['processCreateCommands'], hints: ['port'], testRunners: undefined },
   dart: { attachAliases: { vmServiceUri: 'uri', vmServiceInfoFile: 'opaque', deviceId: 'discovery' }, attach: 'spawn', attachBy: ['port', 'adapterConfig'], hints: ['processId'], testRunners: undefined },
   go: { attach: 'spawn', attachBy: ['processId'], hints: ['port'], testRunners: undefined },
   rust: { attach: 'none', attachBy: undefined, hints: [], testRunners: undefined },
@@ -95,6 +97,20 @@ describe('attach-addressing contract (issue #903)', () => {
       expect(modes?.attach).toBe(pinned.attach);
       expect(modes?.attachBy).toEqual(pinned.attachBy);
       expect(modes?.attachAliases).toEqual(pinned.attachAliases);
+      expect(modes?.attachTargetCommandKeys).toEqual(pinned.targetCommandKeys);
+    });
+
+    // Issue #1654: a key that can choose the target is one the attach transform
+    // forwards to the engine, under the same name, and never a target alias.
+    it('declares only target-command keys its attach transform forwards', () => {
+      const modes = modesOf(language);
+      const keys = modes?.attachTargetCommandKeys ?? [];
+      if (keys.length === 0) return;
+      const adapter = FACTORIES[language]().createAdapter(createMockAdapterDependencies());
+      for (const key of keys) {
+        expect(adapter.supportedAttachKeys, key).toContain(key);
+        expect(Object.keys(modes?.attachAliases ?? {}), key).not.toContain(key);
+      }
     });
 
     // Issue #985: the runners a `start_debugging { testRunner }` preset may name,

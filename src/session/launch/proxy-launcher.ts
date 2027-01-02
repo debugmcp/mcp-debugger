@@ -96,6 +96,11 @@ export interface LaunchInputs {
   adapterExtraKeys: string[];
   callerLaunchInputs: Record<string, CallerLaunchInput>;
   adapterConfig: AdapterConfig;
+  /**
+   * A direct start_debugging attach only: the declared target-command keys it
+   * gave a value (issue #1654). attach_to_process records its own verdict.
+   */
+  attachTargetChosenBy?: readonly string[];
 }
 
 /** The two products of adapter-side preparation: what to start, and what to return. */
@@ -198,6 +203,13 @@ export class ProxyLauncher {
     // failure's proxy-log pointers (proxy-failure-diagnostics.ts) are derived
     // from it and must name this attempt's directory, not the last run's.
     this.ctx.updateSession(session.id, { logDir: inputs.sessionLogDir });
+    // Before the adapter is acquired too, as the attach controller writes it: a
+    // breakpoint set while the adapter prepares (COBOL's transform can run cobc)
+    // must not read this start as local (issue #1654). The launcher cleared the
+    // locality as this start began; only this route records one.
+    if (inputs.attachTargetChosenBy) {
+      session.run.attachLocality = 'unknown';
+    }
 
     // What preparation learned is this attempt's record whether or not it
     // succeeded: a thrown transform has still drained its notices, and the
@@ -443,6 +455,7 @@ export class ProxyLauncher {
     }
 
     Object.assign(genericLaunchConfig, adapterExtras);
+    let attachTargetChosenBy: readonly string[] | undefined;
     if (isAttachMode) {
       let processId = request.attachVerdict?.resolvedProcessId;
       if (!request.attachVerdict) {
@@ -450,6 +463,7 @@ export class ProxyLauncher {
         const address = resolveAttachAddress(launchArgs, adapterExtras, metadata?.modes);
         if (address.error) throw new Error(address.error);
         processId = address.processId;
+        attachTargetChosenBy = address.targetChosenBy;
       }
       // Apply the canonical ID last so absent extras cannot erase it.
       if (processId !== undefined) genericLaunchConfig.processId = processId;
@@ -478,7 +492,8 @@ export class ProxyLauncher {
       genericLaunchConfig,
       adapterExtraKeys,
       callerLaunchInputs: callerLaunchInputs(dapLaunchArgs, adapterLaunchConfig),
-      adapterConfig
+      adapterConfig,
+      ...(attachTargetChosenBy ? { attachTargetChosenBy } : {})
     };
   }
 
@@ -502,7 +517,13 @@ export class ProxyLauncher {
     inputs: LaunchInputs,
     request: ProxyLaunchRequest
   ): Promise<AdapterPreparationOutcome> {
-    const record: LaunchPreparationRecord = { launchConfigNotices: [] };
+    // A direct start_debugging attach's target chosen by commands (issue #1654):
+    // said on the launch's warning surface, as attach_to_process says it.
+    const chosenBy = inputs.attachTargetChosenBy;
+    const processId = typeof inputs.genericLaunchConfig.processId === 'number' ? inputs.genericLaunchConfig.processId : undefined;
+    const record: LaunchPreparationRecord = {
+      launchConfigNotices: chosenBy ? [ErrorMessages.attachTargetChosenByCommands(chosenBy, processId)] : []
+    };
     let lease: AdapterLease;
     try {
       lease = await AdapterLease.acquire(

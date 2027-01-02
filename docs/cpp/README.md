@@ -50,7 +50,7 @@ Compile with **`-gdwarf-4 -O0`**: full debug info, no optimization (optimized co
 attach_to_process sessionId=... processId=<pid>
 ```
 
-PID only: a `port`, or a non-loopback `host`, is refused by name before CodeLLDB starts (`'cpp' does not attach by port — CodeLLDB attaches to a local process by PID …`; a gdbserver-style remote target goes through `adapterConfig.processCreateCommands`), and the PID can be given as `processId`, `adapterConfig.processId` or `adapterConfig.pid` (multiple values must agree numerically, so `"042"` and `42` both identify PID 42). Because the target is on this host, `set_breakpoint` accepts `statement` / `expectedContent` on this attach whenever the source file exists here (issue #899).
+PID only: a `port`, or a non-loopback `host`, is refused by name before CodeLLDB starts (`'cpp' does not attach by port — CodeLLDB attaches to a local process by PID …`; a gdbserver-style remote target goes through `adapterConfig.processCreateCommands`, below), and the PID can be given as `processId`, `adapterConfig.processId` or `adapterConfig.pid` (multiple values must agree numerically, so `"042"` and `42` both identify PID 42). Because the target is on this host (unless `processCreateCommands` chose it, below), `set_breakpoint` accepts `statement` / `expectedContent` on this attach whenever the source file exists here (issue #899).
 
 - The target is held paused after attach (`stopOnEntry` defaults to `true` for attach in every language, not just C/C++; pass `false` to resume immediately). That initial stop is reported as `lastStop.reason: "pause"` (`stopReason: "pause"` in `get_stack_trace`). On Windows it is the `DebugBreakProcess` break-in Windows injects to stop the target, which CodeLLDB reports as an `0x80000003` exception on a helper thread — the adapter's own words stay beside the pause as `rawReason: "exception"` and `description: "Exception 0x80000003 encountered at address …"`, and the anchored thread is the program's (issue #817). A `stopOnEntry: false` attach has no initial stop, so a break-in met first there (a real `__debugbreak()`) is reported as the exception it is.
 - While the program runs, CodeLLDB lists no threads: it answers `threads` with a dummy entry, `{ "id": 0, "name": "" }`, which is not a thread. `list_threads` leaves it out and answers `threads: []` with a `note` saying the debugger reported the program running; `pause_execution` pauses it, and `list_threads` then lists the real threads. A `stopOnEntry: false` attach verifies on that same answer once CodeLLDB has accepted the attach, reports `state: "running"` with the same `note`, and sets no thread until the program stops (issue #1643). The same holds for Rust and COBOL, which run on CodeLLDB too.
@@ -69,6 +69,15 @@ PID only: a `port`, or a non-loopback `host`, is refused by name before CodeLLDB
   ```
 
   For the full Kubernetes ephemeral-sidecar flow (flags, symbols, turnkey manifests), see the [Kubernetes debugging recipe](../kubernetes.md).
+
+- **A remote target (gdbserver, QEMU, OpenOCD, `rr replay`)** is reached through `adapterConfig.processCreateCommands`, beside the `processId` the attach requires. CodeLLDB runs those commands instead of attaching to the PID, so the process being debugged is the one behind the connection, not that PID (measured with the vendored CodeLLDB on Linux, issue #1654):
+
+  ```text
+  attach_to_process {sessionId, processId: <pid>, stopOnEntry: false,
+                     adapterConfig: {processCreateCommands: ["gdb-remote 127.0.0.1:1234"]}}
+  ```
+
+  The answer says so rather than naming the PID: `message` is `Attached to the target chosen by processCreateCommands`, and `warning` says `processCreateCommands chose the attach target: process PID <pid> may not be the process being debugged, and the target's host is not known, so files on this host are not taken as its source`. The session is then treated as a remote attach: `set_breakpoint` does not check `statement` or `expectedContent` against the file here (use line addressing) and its answer carries no `content`/`context`, whether the gdbserver runs on this machine or another. The same holds for a `start_debugging` attach (`dapLaunchArgs: {request: "attach", …}`), whose `warning` carries the same sentence, and for COBOL, whose shim forwards the key unchanged. An empty `processCreateCommands` list changes nothing. `initCommands` does not choose the target (the attach to the PID still wins), and `targetCreateCommands` beside a PID attach is refused by CodeLLDB (`a process is already being debugged`); neither changes what the answer says.
 
 ## Advanced CodeLLDB Features (pass-through)
 
