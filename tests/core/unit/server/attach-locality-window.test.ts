@@ -169,6 +169,56 @@ describe('set_breakpoint while a call that may change the target is in flight (#
     });
   });
 
+  describe('restart_debugging replaying an attach-shaped start', () => {
+    it('holds a claim that may change the target until it ends', async () => {
+      const sm = core.sessionManager;
+      const session = await sm.createSession({ language: DebugLanguage.MOCK, executablePath: 'python' });
+      // The last start was attach-shaped; this run recorded no locality (a launch, as far as the readers go).
+      sm.getSession(session.id)!.run.lastLaunch = {
+        scriptPath: 'attach://remote', dapLaunchArgs: { request: 'attach', processId: 42 }, launchedAt: 1
+      } as never;
+      expect(await setStatementBreakpoint(session.id)).toMatchObject(CHECKED_HERE);
+      // The replay's declaration read is held, then fails twice: the restart is refused, nothing replaced.
+      const declaration = gate(undefined);
+      vi.mocked(dependencies.adapterRegistry.getFactoryMetadata)
+        .mockImplementationOnce(declaration.wait)
+        .mockResolvedValueOnce(undefined);
+      const restarted = sm.restartDebugging(session.id);
+      await vi.waitFor(() => expect(dependencies.adapterRegistry.getFactoryMetadata).toHaveBeenCalled());
+
+      expect(sm.targetChangeInFlight(session.id)).toBe(true);
+      expect(await setStatementBreakpoint(session.id)).toMatchObject(NOT_CHECKED);
+
+      declaration.release();
+      expect((await restarted).success).toBe(false);
+      expect(sm.targetChangeInFlight(session.id)).toBe(false);
+    });
+  });
+
+  describe('a child session', () => {
+    it("reads its tree's root's claim", async () => {
+      const sm = core.sessionManager;
+      const root = await sm.createSession({ language: DebugLanguage.MOCK, executablePath: 'python' });
+      const child = await sm.createSession({ language: DebugLanguage.MOCK, executablePath: 'python' });
+      // Adopted the way the core adopts one: the root's id, and the tree's one run record.
+      Object.assign(sm.getSession(child.id)!, { parentSessionId: root.id, run: sm.getSession(root.id)!.run });
+      // The attach's declaration read is held, then fails twice: refused before anything is replaced.
+      const declaration = gate(undefined);
+      vi.mocked(dependencies.adapterRegistry.getFactoryMetadata)
+        .mockImplementationOnce(declaration.wait)
+        .mockResolvedValueOnce(undefined);
+      const attached = sm.attachToProcess(root.id, { processId: 42, stopOnEntry: false, adapterConfig: withCommands });
+      await vi.waitFor(() => expect(dependencies.adapterRegistry.getFactoryMetadata).toHaveBeenCalled());
+
+      expect(sm.targetChangeInFlight(child.id)).toBe(true);
+      expect(await setStatementBreakpoint(child.id)).toMatchObject(NOT_CHECKED);
+
+      declaration.release();
+      expect((await attached).success).toBe(false);
+      expect(sm.targetChangeInFlight(child.id)).toBe(false);
+    });
+  });
+
   describe('an ordinary launch in flight (issue #851)', () => {
     it('keeps its local checks while it awaits its port, and after', async () => {
       const session = await core.sessionManager.createSession({ language: DebugLanguage.MOCK, executablePath: 'python' });
