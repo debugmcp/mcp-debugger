@@ -17,6 +17,7 @@ vi.mock('../../../src/manifest/index.js', () => ({
   parseGeneratedC: vi.fn()
 }));
 
+import { helloManifest } from '../shim/fixtures.js';
 import { parseGeneratedC } from '../../../src/manifest/index.js';
 import type { CobolManifest, CobolManifestDiagnostic } from '../../../src/manifest/schema.js';
 import type { CobcLocation } from '../../../src/build/cobc-locator.js';
@@ -851,6 +852,57 @@ describe('GnuCobolBuilder', () => {
       expect(spawn.calls[0].args).not.toContain('-o');
       expect(readJson<ManifestIndex>(path.join(artifactDir, MANIFEST_INDEX_NAME))).toMatchObject({ mode: 'manifest-only', binary: exe, outputName: 'app' });
       expect(result.manifestPaths).toEqual([path.join(artifactDir, `hello${MANIFEST_SUFFIX}`)]);
+    });
+
+    it('adds the plain line map only for attach and preserves the dump symbols', async () => {
+      const spawn = fakeSpawn();
+      const builder = makeBuilder(spawn);
+      const request = { program: exe, sources: [program], mode: 'manifest-only' as const, artifactRoot };
+      vi.mocked(parseGeneratedC).mockImplementation(input => {
+        const manifest = helloManifest(srcDir);
+        if (!input.generator.argv.includes('-fdump=ALL')) {
+          manifest.programs[0].items = [];
+          manifest.programs[0].lineMap[0].cLine = 100;
+        }
+        return manifest;
+      });
+      const launch = await builder.build(request);
+      expect(launch.manifests[0].programs[0].plainLineMap).toBeUndefined();
+      const result = await builder.build({ ...request, attach: true });
+      expect(result.buildKey).not.toBe(launch.buildKey);
+      expect(spawn.calls).toHaveLength(3);
+      expect(spawn.calls[2].args).not.toContain('-fdump=ALL');
+      expect(spawn.calls[2].args.slice(0, 2)).toEqual(['-x', '-C']);
+      const saved = readJson<CobolManifest>(result.manifestPaths[0]).programs[0];
+      expect(saved.lineMap[0].cLine).toBe(127);
+      expect(saved.plainLineMap?.[0].cLine).toBe(100);
+      expect(saved.items.length).toBeGreaterThan(0);
+    });
+
+    it('keeps the dump manifest when plain translation fails', async () => {
+      const good = fakeSpawn();
+      const bad = fakeSpawn({ code: 1 });
+      const builder = makeBuilder(good, { spawnFn: (...args) =>
+        (args[1].includes('-fdump=ALL') ? good : bad).spawnFn(...args) });
+      const result = await builder.build({ program: exe, mode: 'manifest-only', attach: true, sources: [program], artifactRoot });
+      expect(result.success).toBe(true);
+      expect(result.manifests).toHaveLength(1);
+      expect(result.diagnostics.join(' ')).toMatch(/plain/i);
+      const retry = await makeBuilder(good).build({ program: exe, mode: 'manifest-only', attach: true, sources: [program], artifactRoot });
+      expect(retry.compiled).toBe(true);
+    });
+
+    it.each(['cobcrun', 'module path'])('keeps multiple module sources together in both passes for %s', async hint => {
+      const spawn = fakeSpawn();
+      const sub = path.join(srcDir, 'sub.cob');
+      fs.writeFileSync(sub, 'SUB');
+      await makeBuilder(spawn).build({ program: hint === 'cobcrun' ? exe : exe + '.dll',
+        runner: hint === 'cobcrun' ? 'cobcrun' : undefined, sources: [program, sub], mode: 'manifest-only', attach: true, artifactRoot });
+      expect(spawn.calls).toHaveLength(2);
+      for (const { args } of spawn.calls) {
+        expect(args).not.toContain('-x');
+        expect(args.slice(-2)).toEqual([program, sub]);
+      }
     });
 
     it('only gives the first translation unit an executable entry point', async () => {

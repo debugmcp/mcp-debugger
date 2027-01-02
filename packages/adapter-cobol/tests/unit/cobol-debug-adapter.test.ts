@@ -852,6 +852,7 @@ describe('CobolDebugAdapter', () => {
         program: path.join(tmp, 'bin', 'payroll'),
         sources: [path.join(tmp, 'src', 'payroll.cob'), path.join(tmp, 'src', 'sub.cob')],
         mode: 'manifest-only',
+        attach: true,
         dialect: 'ibm',
         format: undefined,
         copybookDirs: [path.join(tmp, 'cpy')],

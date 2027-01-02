@@ -10,7 +10,7 @@ import { callsManifest, callsMemory, helloManifest, helloMemory } from './fixtur
 import { bringUp, frame, startShim, stopWithFrames, tick, type Harness } from './harness.js';
 import { SessionState } from '../../../src/shim/session-state.js';
 import { NOOP_LOGGER } from '../../../src/shim/logger.js';
-import { readRuntimeStatements } from '../../../src/shim/handlers/stack-trace.js';
+import { annotateStackFrames, readRuntimeStatements } from '../../../src/shim/handlers/stack-trace.js';
 import { DEPTH_EXPRESSION } from '../../../src/shim/perform-frames.js';
 import { PERFORM_FRAME_ID_BASE } from '../../../src/shim/perform-stack.js';
 
@@ -35,6 +35,8 @@ describe('cobol shim stackTrace and scopes', () => {
   it.each([
     ['attach', true, '34|"../hello.cob"', 34, 1],
     ['attach', true, '38|"hello.cob"', 38, 1],
+    ['attach', true, '38|0xabcd "hello.cob"', 38, 1],
+    ['attach', true, '0|"hello.cob"', 32, 1],
     ['attach', true, '38|"other.cob"', 32, 1],
     ['attach', true, '', 32, 1],
     ['launch', true, '34|"hello.cob"', 32, 0],
@@ -63,6 +65,76 @@ describe('cobol shim stackTrace and scopes', () => {
     await stopWithFrames(h, [frame(1, 'HELLO_', HELLO_C, 130)]);
     expect(count).toBe(2 * reads);
     if (!value) expect(h.client.events('output').filter(e => e.body.output.includes('manifestDirs'))).toHaveLength(1);
+  });
+
+  it('selects plain coordinates once after a failed read and shares them with the step cache', async () => {
+    const state = new SessionState({ manifestDirs: [], engineScopes: false, refCheck: 'warn' }, NOOP_LOGGER);
+    state.mode = 'attach';
+    const manifest = helloManifest(ROOT);
+    manifest.generator.argv = ['-x', '-C'];
+    manifest.programs[0].plainLineMap = [{ cLine: 120, sourceFileId: 1, line: 38 }];
+    state.registry.addManifest(manifest);
+    const entry = state.registry.programs[0];
+    let reads = 0;
+    const warnings: string[] = [];
+    for (const expected of [32, 38, 38]) {
+      state.bumpGeneration('stop');
+      const frames = [frame(1, 'HELLO_', HELLO_C, 130)];
+      const statements = await readRuntimeStatements({ request: async () => ({
+        seq: 1, type: 'response', request_seq: 1, command: 'evaluate', success: ++reads !== 1,
+        body: { result: '"unmaintained"' }
+      }) }, state, frames, warning => warnings.push(warning));
+      annotateStackFrames(state, frames, 1, 0, statements);
+      expect(frames[0].line).toBe(expected);
+      expect(state.frame(1)?.line).toBe(expected);
+      expect(state.registry.mapGeneratedLine(entry, 130)?.line).toBe(expected);
+      expect(state.frame(1)?.paragraph).toBe(expected === 38 ? '1000-INIT' : '0000-MAIN');
+    }
+    expect(reads).toBe(2);
+    expect(warnings[0]).toMatch(/could not be read/);
+    expect(warnings[1]).toMatch(/plain-build/);
+  });
+
+  it.each([true, false])('handles a duplicate basename and preserves the runtime step origin (ambiguous=%s)', async ambiguous => {
+    const state = new SessionState({ manifestDirs: [], engineScopes: false, refCheck: 'warn' }, NOOP_LOGGER);
+    state.mode = 'attach';
+    const manifest = helloManifest(ROOT);
+    manifest.generator.argv = ['-C'];
+    if (ambiguous) manifest.sources.push({ id: 2, kind: 'copybook', path: '/elsewhere/hello.cob' });
+    state.registry.addManifest(manifest);
+    const frames = [frame(1, 'HELLO_', HELLO_C, 130)];
+    const statements = await readRuntimeStatements({ request: async () => ({
+      seq: 1, type: 'response', request_seq: 1, command: 'evaluate', success: true, body: { result: '38|"hello.cob"' }
+    }) }, state, frames, () => {});
+    annotateStackFrames(state, frames, 1, 0, statements);
+    expect(frames[0].line).toBe(ambiguous ? 32 : 38);
+    expect(state.frame(1)?.line).toBe(frames[0].line);
+    annotateStackFrames(state, [frame(1, 'HELLO_', HELLO_C, 130)], 1);
+    expect(state.frame(1)?.line).toBe(frames[0].line);
+  });
+
+  it('reserves the warning after a timeout for the first confirmed fallback', async () => {
+    const manifest = helloManifest(ROOT);
+    manifest.generator.argv = ['-C'];
+    manifest.programs[0].plainLineMap = [{ cLine: 120, sourceFileId: 1, line: 38 }];
+    let reads = 0;
+    h = await startShim({ manifests: [manifest], engineSetup: engine => {
+      engine.on('evaluate', (args: { expression: string }) => {
+        if (!args.expression.includes('module_stmt')) return engineError('no PERFORM');
+        if (++reads === 1) return new Promise(() => {});
+        return { result: '"unmaintained"', variablesReference: 0 };
+      });
+    } });
+    await h.client.request('attach', { pid: 4242, __cobol: { manifestDirs: [h.manifestDir] } });
+    const warnings = () => h!.client.events('output').filter(e => e.body.output.includes('manifestDirs'));
+    const stop = () => stopWithFrames(h!, [frame(1, 'HELLO_', HELLO_C, 130)]);
+    expect((await stop())[0].line).toBe(32);
+    expect(warnings()).toHaveLength(0);
+    expect((await stop())[0].line).toBe(38);
+    expect((await stop())[0].line).toBe(38);
+    expect(reads).toBe(2);
+    expect(warnings()).toHaveLength(1);
+    expect(warnings()[0].body.output).toContain('plain-build');
   });
 
   it('reads each module separately, including the caller, even in reverse manifest order', async () => {

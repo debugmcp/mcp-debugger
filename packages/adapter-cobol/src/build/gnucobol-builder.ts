@@ -38,6 +38,8 @@ export interface CobolBuildRequest {
   mode: CobolBuildMode;
   /** Translate a module loaded by cobcrun without an executable wrapper. */
   runner?: 'cobcrun';
+  /** PID attach also needs the line map for a plain debug build. */
+  attach?: boolean;
   /** Basename of the output (defaults to the program's basename without extension). */
   outputName?: string;
   /** `-std=<dialect>` (ibm, mf, cobol85, default, …). */
@@ -192,7 +194,7 @@ export function cobcArguments(
   // -C stops before compilation. Keep -x for an executable's main wrapper:
   // omitting it moves every generated statement in the body (#1294).
   const translate = request.mode === 'manifest-only';
-  if (request.mode === 'executable' || (translate && unit !== 'subprograms' && request.runner !== 'cobcrun')) {
+  if (request.mode === 'executable' || (translate && unit !== 'subprograms' && !translatesModule(request))) {
     args.push('-x');
   }
   if (request.mode === 'module') {
@@ -232,10 +234,31 @@ export function cobcArguments(
   return args;
 }
 
+// Source IDs are local to a parse. Preserve the dump manifest's IDs even
+// when a copybook was discovered in a different order in the second pass.
+function addPlainMaps(manifest: CobolManifest, plain: CobolManifest): void {
+  const ids = new Map(plain.sources.map(source =>
+    [source.id, manifest.sources.find(candidate => candidate.path === source.path)?.id]));
+  for (const program of manifest.programs) {
+    const match = plain.programs.find(other => other.cFunction === program.cFunction);
+    if (!match?.lineMap.length) throw new Error('no generated rows for ' + program.programId);
+    program.plainLineMap = match.lineMap.map(row => {
+      const sourceFileId = ids.get(row.sourceFileId);
+      if (sourceFileId === undefined) throw new Error('unmatched source for ' + program.programId);
+      return { ...row, sourceFileId };
+    });
+    program.plainControlFlow = match.controlFlow;
+  }
+}
+
+function translatesModule(request: CobolBuildRequest): boolean {
+  return request.runner === 'cobcrun' || /\.(?:dll|so|dylib)$/i.test(request.program);
+}
+
 // With -x -C cobc treats *every* source as a main program, rejecting
 // PROCEDURE DIVISION USING. Keep the same search path for both passes.
 function compilerRuns(request: CobolBuildRequest, output: string | undefined, listing: string, sources: string[]) {
-  if (request.mode !== 'manifest-only' || request.runner === 'cobcrun' || sources.length === 1) {
+  if (request.mode !== 'manifest-only' || translatesModule(request) || sources.length === 1) {
     return [{ argv: cobcArguments(request, output, listing, sources), listing }];
   }
   const subListing = listing + '.sub.lst';
@@ -559,13 +582,14 @@ export class GnuCobolBuilder {
     let previous: { artifactDir: string; index: ManifestIndex } | undefined;
     let probeKey: string | undefined;
 
+    const includePlain = request.mode === 'manifest-only' && request.attach;
     const provisionalArgs = cobcArguments(request, undefined, '<lst>', sources);
     // The environment (platform, arch, container) is part of the key as well as of the
     // path: a Windows .exe must never be "reused" by a Linux launch, and a host build
     // and a container build of one workspace must differ even at the same mount path.
     const keyFor = (files: string[]): string => computeBuildKey({
       cobcVersion: `${this.deps.cobc.versionLine ?? 'unknown'} [${this.environment}]`,
-      argv: keyArgv(provisionalArgs),
+      argv: includePlain ? [...keyArgv(provisionalArgs), 'attach-plain-map-v1'] : keyArgv(provisionalArgs),
       files: files
         .filter((file, index, all) => all.indexOf(file) === index && isReadableFile(file))
         .map((file) => ({ path: file, contentHash: hashFileContents(file) }))
@@ -643,6 +667,28 @@ export class GnuCobolBuilder {
       };
     }
 
+    // Keep generated files separate. A failed optional translation must never
+    // overwrite the symbol inputs or consume a fresh compile timeout.
+    const plainDir = path.join(artifactDir, 'plain');
+    const plainRuns = includePlain ? compilerRuns(request, undefined, path.join(plainDir, path.basename(listingPath)), sources) : [];
+    let plainReady = false;
+    let plainFailure: string | undefined;
+    if (includePlain) {
+      try {
+        fs.mkdirSync(plainDir);
+        for (const unit of plainRuns) {
+          unit.argv = unit.argv.filter(arg => arg !== '-fdump=ALL');
+          const remaining = deadline - Date.now();
+          if (remaining <= 0) throw new Error('translation budget exhausted');
+          const run = await this.runCobc(unit.argv, plainDir, remaining);
+          if (!run.ok) throw new Error(run.error ?? 'cobc failed with code ' + run.code);
+        }
+        plainReady = true;
+      } catch (error) {
+        plainFailure ??= 'Plain-build line map unavailable: ' + String(error);
+      }
+    }
+
     const manifests: CobolManifest[] = [];
     const manifestPaths: string[] = [];
     const copybooks = new Set<string>();
@@ -672,6 +718,18 @@ export class GnuCobolBuilder {
             dumpComments: true
           }
         });
+        if (plainReady) {
+          try {
+            const plainUnit = source === sources[0] ? plainRuns[0] : plainRuns[1] ?? plainRuns[0];
+            const plain = parseGeneratedC({
+              cPath: path.join(plainDir, path.basename(cPath)),
+              generator: { ...manifest.generator, argv: plainUnit.argv, dumpComments: false }
+            });
+            addPlainMaps(manifest, plain);
+          } catch (error) {
+            plainFailure ??= 'Plain-build line map unavailable: ' + String(error);
+          }
+        }
         const manifestPath = path.join(artifactDir, `${base}${MANIFEST_SUFFIX}`);
         writeFileAtomic(manifestPath, JSON.stringify(manifest, null, 2));
         manifests.push(manifest);
@@ -732,9 +790,11 @@ export class GnuCobolBuilder {
       }
     }
 
+    // Retry a failed optional translation on the next attach.
+    if (plainFailure) diagnostics.push(plainFailure);
     const index: ManifestIndex = {
       buildKey,
-      contentKey: keyFor([...sources, ...copybooks]),
+      contentKey: plainFailure ? undefined : keyFor([...sources, ...copybooks]),
       outputName: name,
       mode: request.mode,
       binary: request.mode === 'manifest-only' ? request.program : binaryPath,

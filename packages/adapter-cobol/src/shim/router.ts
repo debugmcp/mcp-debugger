@@ -747,6 +747,7 @@ export class Router {
   }
 
   private warnedRegeneratedLine = false;
+  private statementTimeoutGeneration?: number;
 
   private async onStackTrace(request: DebugProtocol.Request, output: EmitOutput): Promise<DebugProtocol.Response | { forward: DebugProtocol.Request }> {
     const args = this.argsOf<DebugProtocol.StackTraceArguments>(request);
@@ -763,10 +764,15 @@ export class Router {
       const body = response.body as DebugProtocol.StackTraceResponse['body'] | undefined;
       if (!response.success || !body || !Array.isArray(body.stackFrames) || generation !== this.state.generation) return response;
       this.state.lastThreadId = args.threadId;
-      const statements = await readRuntimeStatements(this.engine, this.state, body.stackFrames, () => {
+      const statements = await readRuntimeStatements(this.engine, this.state, body.stackFrames, (message, timeout) => {
         if (this.warnedRegeneratedLine) return;
+        // A single slow stop must not spend the session's warning.
+        if (timeout && (this.statementTimeoutGeneration === undefined || this.statementTimeoutGeneration === generation)) {
+          this.statementTimeoutGeneration = generation;
+          return;
+        }
         this.warnedRegeneratedLine = true;
-        output({ category: 'console', output: 'COBOL source location unavailable. Lines from a regenerated manifest may be off unless build options match. Use manifestDirs from the actual build for exact mapping.\n' });
+        output({ category: 'console', output: message + '\n' });
       });
       if (generation !== this.state.generation) return response;
       annotateStackFrames(this.state, body.stackFrames, args.threadId, 0, statements);
@@ -1092,7 +1098,12 @@ export class Router {
     const origin = originStack?.[0];
     if (this.inactive) return;
     if (origin && !loop.aborted) {
-      loop.origin = { path: origin.source?.path, line: origin.line, name: origin.name, below: namesBelow(originStack!) };
+      const cached = this.state.frame(origin.id);
+      const mapped = cached?.remappedFromC && cached.program?.statementMode ? cached : undefined;
+      loop.origin = {
+        path: mapped?.sourcePath ?? origin.source?.path, line: mapped?.line ?? origin.line,
+        name: origin.name, below: namesBelow(originStack!)
+      };
       try {
         loop.plan = await this.planPerformStep(loop, origin.id);
       } catch (error) {

@@ -17,7 +17,7 @@ import path from 'node:path';
 import type { DebugProtocol } from '@vscode/debugprotocol';
 import type { CachedFrame, SessionState } from '../session-state.js';
 import type { CobolSourceFile } from '../../manifest/schema.js';
-import type { EngineRequester } from '../engine-client.js';
+import { EngineTimeoutError, type EngineRequester } from '../engine-client.js';
 import { normalisePath, type ProgramEntry } from '../manifest-registry.js';
 
 /** The engine's `presentationHint`-free view of one frame, before the shim's rewrite. */
@@ -38,19 +38,22 @@ function identifyProgram(state: SessionState, frame: DebugProtocol.StackFrame): 
 // One fixed CodeLLDB expression reads libcob's packed line and source in the
 // selected frame. The source index belongs to the module, not the manifest.
 const STATEMENT_EXPRESSION =
-  '/py (lambda m: (lambda n: "%d|%s" % (n & 0xfffff, ' +
-  'm.GetChildMemberWithName("module_sources").GetChildAtIndex(n >> 20, True, True).GetSummary()) if n else "")' +
-  '(m.GetChildMemberWithName("module_stmt").GetValueAsUnsigned()))(lldb.frame.FindVariable("module").Dereference())';
+  '/py (lambda m: (lambda n, t: "unreadable" if n > 0xffffffff else ' +
+  '"unmaintained" if n == 0 or t.GetValueAsUnsigned(1) == 0 else ' +
+  '"%d|%s" % (n & 0xfffff, t.GetChildAtIndex(n >> 20, True, True).GetSummary()))' +
+  '(m.GetChildMemberWithName("module_stmt").GetValueAsUnsigned(0x100000000), ' +
+  'm.GetChildMemberWithName("module_sources")))(lldb.frame.FindVariable("module").Dereference())';
 
 interface Statement { source: CobolSourceFile; line: number }
 
-async function readStatement(engine: EngineRequester, frameId: number, entry: ProgramEntry, timeout: number): Promise<Statement | undefined> {
+async function readStatement(engine: EngineRequester, frameId: number, entry: ProgramEntry, timeout: number): Promise<Statement | 'unmaintained' | 'timeout' | undefined> {
   try {
     const response = await engine.request('evaluate', { expression: STATEMENT_EXPRESSION, frameId, context: 'variables' }, timeout);
     const result = (response.body as DebugProtocol.EvaluateResponse['body'])?.result;
     if (!response.success || !result) return;
     // CodeLLDB quotes the Python string. The inner LLDB summary quotes the path.
     const value: string = result.startsWith('"') ? JSON.parse(result) : result;
+    if (value === 'unmaintained') return value;
     const parts = /^(\d+)\|(?:0x[\da-f]+\s+)?(".*")$/i.exec(value);
     if (!parts || !Number(parts[1])) return;
     const file = normalisePath(JSON.parse(parts[2]));
@@ -63,32 +66,52 @@ async function readStatement(engine: EngineRequester, frameId: number, entry: Pr
       if (matches.length > 1) return;
       segments.shift();
     }
-  } catch {
-    // Timeout, missing symbols or an unreadable summary: retain the normal mapping.
+  } catch (error) {
+    if (error instanceof EngineTimeoutError) return 'timeout';
   }
 }
 
-/** Client stack only. Keep the cache used by stepping and PERFORM reconstruction unchanged. */
-export async function readRuntimeStatements(engine: EngineRequester, state: SessionState, frames: DebugProtocol.StackFrame[], warn: () => void): Promise<Map<number, Statement>> {
+const PLAIN_WARNING = 'COBOL statement not maintained. Using the plain-build map, exact when the other compiler options match. Build with -fsource-location or use manifestDirs from the actual build for certainty.';
+const MISSING_WARNING = 'COBOL statement not maintained and plain-build translation unavailable. Estimating lines from the dump map. Use manifestDirs from the actual build.';
+const READ_WARNING = 'COBOL statement could not be read via CodeLLDB /py (module_stmt and module_sources). Estimating lines from the dump map. Use manifestDirs from the actual build.';
+
+/** Select generated coordinates once per program. Never change map on failed reads. */
+export async function readRuntimeStatements(engine: EngineRequester, state: SessionState, frames: DebugProtocol.StackFrame[], warn: (message: string, timeout: boolean) => void): Promise<Map<number, Statement>> {
   const updates = new Map<number, Statement>();
   if (state.mode !== 'attach') return updates;
   const generation = state.generation;
   const deadline = Date.now() + 250;
   const seen = new Set<ProgramEntry>();
-  let fallback = false;
+  let fallback: string | undefined;
+  let timedOut = false;
   for (const frame of frames) {
     const entry = state.registry.programByFunction(frame.name);
     if (!entry || frame.name !== entry.program.cFunction || seen.has(entry)) continue;
     seen.add(entry); // Recursive activations share the newest module statement.
     if (!entry.manifest.generator?.argv?.includes('-C') || !state.registry.isGeneratedSource(entry, frame.source?.path)) continue;
     const remaining = deadline - Date.now();
-    const statement = remaining > 0 && await state.memoise('module-stmt:' + entry.program.cFunction,
-      () => readStatement(engine, frame.id, entry, remaining));
+    const statement = entry.statementMode === 'unmaintained' ? 'unmaintained'
+      : remaining <= 0 ? 'timeout'
+      : await state.memoise('module-stmt:' + entry.program.cFunction,
+        () => readStatement(engine, frame.id, entry, remaining));
     if (generation !== state.generation) return new Map();
-    if (statement) updates.set(frame.id, statement);
-    else fallback = true;
+    if (statement && statement !== 'timeout' && !entry.statementMode) {
+      entry.statementMode = statement === 'unmaintained' ? 'unmaintained' : 'maintained';
+      const program = entry.program;
+      if (entry.statementMode === 'unmaintained' && program.plainLineMap?.length) {
+        // PERFORM ranges and return addresses use the same C coordinate system.
+        entry.program = { ...program, lineMap: program.plainLineMap, controlFlow: program.plainControlFlow };
+      }
+    }
+    if (typeof statement === 'object') {
+      updates.set(frame.id, statement);
+    } else if (state.registry.mapGeneratedLine(entry, frame.line)) {
+      if (statement === 'timeout') timedOut = true;
+      else if (entry.statementMode === 'unmaintained') fallback = entry.program.plainLineMap?.length ? PLAIN_WARNING : MISSING_WARNING;
+      else fallback ??= READ_WARNING;
+    }
   }
-  if (fallback) warn();
+  if (fallback || timedOut) warn(fallback ?? READ_WARNING, !fallback);
   return updates;
 }
 
@@ -152,11 +175,9 @@ export function annotateStackFrames(state: SessionState, frames: DebugProtocol.S
   state.ensureManifests();
   const cached: CachedFrame[] = [];
   frames.forEach((frame, i) => {
-    const statement = statements?.get(frame.id);
-    // Preserve the original step origin and PERFORM cache. Only the client's
-    // copy uses the live statement, bypassing the generated line map.
-    const entry = annotateOne(state, statement ? { ...frame } : frame, startFrame + i, threadId);
-    if (statement) annotateOne(state, frame, startFrame + i, threadId, statement);
+    const statement = statements?.get(frame.id) ?? state.frame(frame.id)?.liveStatement;
+    const entry = annotateOne(state, frame, startFrame + i, threadId, statement);
+    if (statement) entry.liveStatement = statement;
     state.cacheFrame(entry);
     cached.push(entry);
   });

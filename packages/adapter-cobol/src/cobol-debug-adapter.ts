@@ -188,6 +188,7 @@ type CobolBuildOptions = Pick<CobolBuildRequest, 'dialect' | 'format' | 'copyboo
 
 /** The build options a manifest regeneration takes (the binary is not rebuilt; these must match how it was compiled). */
 interface ManifestRegenerationOptions extends CobolBuildOptions {
+  attach?: boolean;
   runner?: 'cobcrun';
   sources: string[];
   /** Ready manifests the caller also supplied: without cobc the session still has those. */
@@ -896,6 +897,7 @@ export class CobolDebugAdapter extends EventEmitter implements IDebugAdapter {
       const anchor = program ?? absSources[0];
       const budget = typeof timeout === 'number' && timeout > 0 ? timeout : 30_000;
       const artifactDir = await this.regenerateManifest(await this.locateCobc(), anchor, {
+        attach: true,
         runner,
         sources: absSources,
         manifestDirs: userManifestDirs,

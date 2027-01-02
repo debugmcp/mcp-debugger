@@ -155,7 +155,8 @@ describe.skipIf(SKIP_COBOL)('MCP Server COBOL Attach Smoke Test @requires-cobol'
     const { binaryPath, pid } = spawnPauseExample(prepareCobolExample('pause').binaryPath);
     await wait(1200);
     sessionId = (await call('create_debug_session', { language: 'cobol', name: 'plain-attach' })).sessionId as string;
-    await attachOrSkip(ctx, pid, { program: binaryPath, sources: [sourcePath] });
+    const attached = await attachOrSkip(ctx, pid, { program: binaryPath, sources: [sourcePath] });
+    expect(attached.location).toMatchObject({ line: 12 });
     const raw = (await call('get_stack_trace', { includeInternals: true })).stackFrames as Frame[];
     expect(raw.some(f => f.name?.includes('PAUSE: 0000-MAIN') && f.file?.endsWith('pause.cob'))).toBe(true);
     const scopes = (await call('get_scopes', { frameId: raw[0].id })).scopes as Array<{ name: string }>;
