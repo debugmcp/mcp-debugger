@@ -48,11 +48,9 @@ export const createDebugSessionTool: ToolHandler = async (ctx, args, _toolName, 
   // Use the same factory declaration as the attach controller before a
   // session exists. Validate attach-only arguments only for that route.
   const registry = ctx.getAdapterRegistry();
-  const metadata = args.adapterConfig
-    ? await registry?.getFactoryMetadata?.(requested).catch(() => undefined)
-    : undefined;
+  const metadata = await registry?.getFactoryMetadata?.(requested).catch(() => undefined);
   const address = resolveAttachAddress(args, args.adapterConfig, metadata?.modes);
-  if (address.error) return jsonResult({ success: false, message: inlineAttachFailure(address.error, undefined) });
+  if (address.inlineAttach && address.error) return jsonResult({ success: false, message: inlineAttachFailure(address.error, undefined) });
   const attachRequest = address.inlineAttach ? attachRequestFromArgs(args) : undefined;
 
   // Fail fast when the adapter can't do ANYTHING here (issue
@@ -189,13 +187,14 @@ export const createDebugSessionTool: ToolHandler = async (ctx, args, _toolName, 
       releaseIdleHold();
     }
   } else {
-    // Launch mode: just create the session
+    // Creation does not retain adapterConfig for start_debugging.
+    const keys = Object.keys(args.adapterConfig ?? {}).map(key => `adapterConfig.${key}`);
     return jsonResult({
       success: true,
       sessionId: sessionInfo.id,
       message: `Created ${sessionInfo.language} debug session: ${sessionInfo.name}`,
-      ...(address.launchKey ? {
-        warning: `adapterConfig.${address.launchKey} names an attach target and was not used for this launch session.`
+      ...(keys.length ? {
+        warning: `This launch session ignored ${keys.join(', ')}, so pass launch options in start_debugging.adapterLaunchConfig.`
       } : {})
     });
   }

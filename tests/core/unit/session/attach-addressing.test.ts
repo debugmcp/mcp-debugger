@@ -251,6 +251,8 @@ describe('inline attach selection (#1659)', () => {
   it('lets an explicit target override a shared launch key', () => {
     const modes = new JavascriptAdapterFactory().getMetadata().modes;
     expect(resolveAttachAddress({ port: 9229 }, { attachSimplePort: 9229 }, modes))
-      .toMatchObject({ inlineAttach: true, launchKey: undefined });
+      .toMatchObject({ inlineAttach: true });
+    expect(resolveAttachAddress({}, { address: 'remote' }, modes).inlineAttach).toBe(false);
+    expect(resolveAttachAddress({ port: 9229 }, { address: 'remote' }, modes).inlineAttach).toBe(true);
   });
 });

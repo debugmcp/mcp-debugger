@@ -72,7 +72,7 @@
             },
             "adapterConfig": {
               "type": "object",
-              "description": "Attach mode only: adapter-specific attach configuration merged into the attach config (see attach_to_process). A supported processId, port or adapter alias triggers attach (including vmServiceUri, vmServiceInfoFile, websocketAddress and deviceId). Host aliases still need a port. Where port or attachSimplePort is also a launch key, that key alone keeps launch mode with a warning. Pass port at the top level to attach",
+              "description": "Attach mode only: adapter-specific attach configuration merged into the attach config (see attach_to_process). A supported processId, port or declared target alias triggers attach. Host aliases alone and keys shared with launch (port or attachSimplePort on some adapters) keep launch mode. Pass port at the top level to attach. Launch mode warns about all unused adapterConfig keys. Pass launch options in start_debugging.adapterLaunchConfig",
               "additionalProperties": true
             }
           },

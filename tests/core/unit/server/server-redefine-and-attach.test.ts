@@ -1,6 +1,8 @@
 ﻿/**
  * Tests for hot_reload tool and attach stopOnEntry behavior
  */
+import { classifyAttachAddressing } from '../../../../src/session/attach/attach-addressing.js';
+import { RubyAdapterFactory } from '@debugmcp/adapter-ruby';
 import { CppAdapterFactory } from '@debugmcp/adapter-cpp';
 import { CobolAdapterFactory } from '@debugmcp/adapter-cobol';
 import { JavaAdapterFactory } from '@debugmcp/adapter-java';
@@ -928,7 +930,7 @@ describe('hot_reload and attach stopOnEntry tests', () => {
 
     const factories = [
       new CppAdapterFactory(), new CobolAdapterFactory(), new JavaAdapterFactory(),
-      new JavascriptAdapterFactory(), new DartAdapterFactory(), new PythonAdapterFactory(), new GoAdapterFactory()
+      new JavascriptAdapterFactory(), new DartAdapterFactory(), new PythonAdapterFactory(), new GoAdapterFactory(), new RubyAdapterFactory()
     ];
     function selectLanguage(language: string) {
       const registry = mockDependencies.adapterRegistry;
@@ -941,8 +943,8 @@ describe('hot_reload and attach stopOnEntry tests', () => {
       ['go', { processId: '042' }],
       ['cpp', { pid: 42 }],
       ['cobol', { pid: '42' }],
-      ['java', { hostName: 'remote' }],
-      ['javascript', { address: 'remote' }],
+      ['java', { hostName: 'remote', port: 5005 }],
+      ['javascript', { address: 'remote', websocketAddress: 'ws://remote:9229/id' }],
       ['javascript', { websocketAddress: 'ws://localhost:9229/id' }],
       ['dart', { vmServiceUri: 'ws://localhost:8181/ws' }],
       ['dart', { vmServiceInfoFile: '/tmp/vm.json' }],
@@ -955,29 +957,70 @@ describe('hot_reload and attach stopOnEntry tests', () => {
       expect(payloadOf(result).message).toContain('Created and attached');
     });
 
-    it.each(['port', 'attachSimplePort'])('warns on a shared JavaScript launch key %s (#1659)', async key => {
-      selectLanguage('javascript');
-      const result = await create({ language: 'javascript', adapterConfig: { [key]: 9229 } });
+    it.each([
+      ['javascript', { port: 9229 }],
+      ['javascript', { attachSimplePort: 9229 }],
+      ['javascript', { address: 'remote' }],
+      ['java', { hostName: 'remote' }],
+      ['java', { host: 'a', hostName: 'b' }],
+      ['python', { websocketAddress: 'ws://localhost:9229/id' }],
+      ['python', { pathMappings: [], processId: 42, pid: 42, vmServiceUri: 'ws://localhost:8181/ws' }]
+    ] as const)('reports all unused %s keys %j on launch (#1659)', async (language, adapterConfig) => {
+      selectLanguage(language);
+      const result = await create({ language, adapterConfig });
       expect(mockSessionManager.attachToProcess).not.toHaveBeenCalled();
-      expect(payloadOf(result).warning).toBe(`adapterConfig.${key} names an attach target and was not used for this launch session.`);
+      const keys = Object.keys(adapterConfig).map(key => `adapterConfig.${key}`).join(', ');
+      expect(payloadOf(result)).toMatchObject({
+        success: true,
+        warning: `This launch session ignored ${keys}, so pass launch options in start_debugging.adapterLaunchConfig.`
+      });
+    });
+
+    it('keeps conflicting host modifiers on launch without an endpoint (#1659)', async () => {
+      selectLanguage('python');
+      const result = await create({ host: 'a', adapterConfig: { host: 'b' } });
+      expect(payloadOf(result)).toMatchObject({ success: true, warning: expect.stringContaining('adapterConfig.host') });
+      expect(mockSessionManager.attachToProcess).not.toHaveBeenCalled();
+    });
+
+    it('omits the warning for an empty config (#1659)', async () => {
+      expect(payloadOf(await create({ adapterConfig: {} })).warning).toBeUndefined();
+    });
+
+    it.each(['java', 'python', 'ruby', 'dart'])('preserves the %s PID remedy without adapterConfig (#1659)', async language => {
+      selectLanguage(language);
+      const modes = factories.find(factory => factory.getMetadata().language === language)!.getMetadata().modes!;
+      mockSessionManager.attachToProcess.mockImplementation(async (_id, request) => {
+        const verdict = classifyAttachAddressing(language, request, modes);
+        if (verdict.ok) throw new Error('expected unsupported PID');
+        return { success: false, state: 'created', error: verdict.error };
+      });
+      const forms = 'port (with host for a remote endpoint)' + (language === 'dart' ? ' or a debugger URI under adapterConfig' : '');
+      for (const processId of ['abc', 42]) {
+        const result = await create({ language, processId });
+        expect(payloadOf(result).message).toBe(
+          `'${language}' does not attach by processId \u2014 ${modes.attachHints!.processId}. Its attach_to_process takes: ${forms}. ` +
+          'No session remains: a retry is a new create_debug_session call.'
+        );
+      }
+    });
+
+    it('refuses an invalid nested PID before creation (#1659)', async () => {
+      selectLanguage('go');
+      const result = await create({ language: 'go', adapterConfig: { processId: 'abc' } });
+      expect(payloadOf(result).message).toContain('adapterConfig.processId must be a positive safe integer');
+      expect(mockSessionManager.createSession).not.toHaveBeenCalled();
     });
 
     it.each([
       ['cpp', { pid: 42, processId: 43 }],
       ['javascript', { attachSimplePort: 9229, websocketAddress: 'ws://localhost:9230/id' }],
-      ['java', { hostName: 'remote', host: 'localhost' }]
+      ['java', { hostName: 'remote', host: 'localhost', port: 5005 }]
     ] as const)('refuses conflicting %s targets before creation (#1659)', async (language, adapterConfig) => {
       selectLanguage(language);
       const result = await create({ language, adapterConfig });
       expect(payloadOf(result)).toMatchObject({ success: false, message: expect.stringContaining('name different targets') });
       expect(mockSessionManager.createSession).not.toHaveBeenCalled();
-    });
-
-    it('ignores other adapter aliases and unsupported nested PIDs (#1659)', async () => {
-      selectLanguage('python');
-      const result = await create({ adapterConfig: { processId: 42, pid: 42, vmServiceUri: 'ws://localhost:8181/ws' } });
-      expect(mockSessionManager.attachToProcess).not.toHaveBeenCalled();
-      expect(payloadOf(result).warning).toBeUndefined();
     });
 
     it.each([
