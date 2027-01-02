@@ -18,7 +18,7 @@ import { fileURLToPath } from 'url';
 import { existsSync } from 'fs';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { Client } from '@modelcontextprotocol/client';
-import { parseSdkToolResult, callToolSafely } from './smoke-test-utils.js';
+import { parseSdkToolResult, callToolSafely, createStatePoller } from './smoke-test-utils.js';
 import { skipIfSpawnBlocked } from '../test-utils/helpers/adapter-spawn.js';
 import {
   FLUTTER_EXAMPLES, FLUTTER_PROBE_DIR, bpLine, findFlutterRootSync, flutterEmulatorDeviceId, flutterRunMachine, hasFlutterToolchain,
@@ -84,15 +84,7 @@ describe.skipIf(!EMULATOR)(`MCP Server Flutter Android Smoke Test @requires-flut
     return sessions.find(s => s.id === sessionId);
   }
 
-  async function pollState(want: string, timeoutMs: number) {
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
-      const snap = await getSession();
-      if (snap?.state === want) return snap;
-      await wait(500);
-    }
-    return undefined;
-  }
+  const pollState = createStatePoller(getSession, 500);
 
   async function evaluate(expression: string): Promise<string> {
     return String((await call('evaluate_expression', { expression })).result);

@@ -19,7 +19,7 @@ import { fileURLToPath } from 'url';
 import { existsSync } from 'fs';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { Client } from '@modelcontextprotocol/client';
-import { parseSdkToolResult, callToolSafely } from './smoke-test-utils.js';
+import { parseSdkToolResult, callToolSafely, createStatePoller } from './smoke-test-utils.js';
 import { skipIfSpawnBlocked } from '../test-utils/helpers/adapter-spawn.js';
 import { captureProcesses, listPidsByImage, listProcessesByImage } from '../test-utils/helpers/process-table.js';
 import {
@@ -116,15 +116,7 @@ describe.skipIf(SKIP_FLUTTER)('MCP Server Flutter Debugging Smoke Test @requires
     return sessions.find(s => s.id === sessionId);
   }
 
-  async function pollState(want: string, timeoutMs: number) {
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
-      const snap = await getSession();
-      if (snap?.state === want) return snap;
-      await wait(250);
-    }
-    return undefined;
-  }
+  const pollState = createStatePoller(getSession, 250);
 
   async function locals(): Promise<Map<string, Variable>> {
     const res = await call('get_local_variables', {}) as { success?: boolean; variables?: Variable[] };

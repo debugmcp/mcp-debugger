@@ -7,14 +7,16 @@
  * (docs/cobol/spike-notes.md) — the bytes GnuCOBOL 3.1.2/3.2 store for
  * examples/cobol/hello.cob at line 46.
  */
-import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, afterEach, onTestFailed } from 'vitest';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { existsSync, rmSync, mkdtempSync, writeFileSync } from 'fs';
+import { existsSync, readdirSync, copyFileSync, mkdirSync, rmSync, mkdtempSync, writeFileSync } from 'fs';
 import os from 'os';
+import { dapTracePathFor, proxyLogPathFor } from '../../src/proxy/session-log-layout.js';
+import { scrubbedEnvironment } from '../test-utils/helpers/mcp-stdio-client.js';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { Client } from '@modelcontextprotocol/client';
-import { parseSdkToolResult, callToolSafely } from './smoke-test-utils.js';
+import { parseSdkToolResult, callToolSafely, createStatePoller } from './smoke-test-utils.js';
 import { skipIfSpawnBlocked } from '../test-utils/helpers/adapter-spawn.js';
 import {
   hasCobolToolchain,
@@ -81,15 +83,23 @@ describe.skipIf(SKIP_COBOL)('MCP Server COBOL Debugging Smoke Test @requires-cob
   let transport: StdioClientTransport | null = null;
   let sessionId: string | null = null;
 
+  let stateDir: string;
+
   beforeAll(async () => {
     const distEntry = path.join(ROOT, 'dist', 'index.js');
     if (!existsSync(distEntry)) {
       throw new Error(`Debug MCP dist build missing at ${distEntry}. Run "pnpm build" before executing tests.`);
     }
+    stateDir = mkdtempSync(path.join(os.tmpdir(), 'cobol-smoke-'));
     transport = new StdioClientTransport({
       command: process.execPath,
       args: [distEntry, '--log-level', 'info'],
-      env: { ...process.env, NODE_ENV: 'test' }
+      env: {
+        ...scrubbedEnvironment(['DAP_TRACE', 'DEBUG_MCP_STATE_DIR']),
+        NODE_ENV: 'test',
+        DEBUG_MCP_STATE_DIR: stateDir,
+        DAP_TRACE: '1'
+      }
     });
     mcpClient = new Client({ name: 'cobol-smoke-test-client', version: '1.0.0' }, { capabilities: {} });
     await mcpClient.connect(transport);
@@ -112,12 +122,40 @@ describe.skipIf(SKIP_COBOL)('MCP Server COBOL Debugging Smoke Test @requires-cob
       await transport.close();
       transport = null;
     }
+    if (stateDir) rmSync(stateDir, { recursive: true, force: true, maxRetries: 5 });
   });
+
+  // Some tests close the session and clear sessionId in finally, before Vitest reports failure.
+  function keepEvidence(id: string) {
+    const sessionDir = path.join(stateDir, 'sessions', id);
+    if (!existsSync(sessionDir)) {
+      console.error(`[COBOL] No session logs created for ${id}`);
+      return;
+    }
+    const retained = mkdtempSync(path.join(os.tmpdir(), 'cobol-failure-'));
+    for (const run of readdirSync(sessionDir).filter(name => name.startsWith('run-'))) {
+      const dir = path.join(sessionDir, run);
+      const destination = path.join(retained, run);
+      mkdirSync(destination);
+      for (const source of [proxyLogPathFor(dir, id), dapTracePathFor(dir, id)]) {
+        if (!existsSync(source)) {
+          console.error(`[COBOL] No file created at ${source}`);
+          continue;
+        }
+        const target = path.join(destination, path.basename(source));
+        copyFileSync(source, target);
+        console.error(`[COBOL] Kept ${target}`);
+      }
+    }
+  }
 
   const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
   async function call(name: string, args: Record<string, unknown>): Promise<Record<string, unknown>> {
-    return parseSdkToolResult(await mcpClient!.callTool({ name, arguments: { sessionId, ...args } })) as Record<string, unknown>;
+    const result = parseSdkToolResult(await mcpClient!.callTool({ name, arguments: { sessionId, ...args } }));
+    const id = result.sessionId;
+    if (name === 'create_debug_session' && id) onTestFailed(() => keepEvidence(id));
+    return result;
   }
 
   async function fetchStackTrace(): Promise<Array<{ id?: number; file?: string; name?: string; line?: number }>> {
@@ -134,15 +172,7 @@ describe.skipIf(SKIP_COBOL)('MCP Server COBOL Debugging Smoke Test @requires-cob
     return sessions.find(s => s.id === sessionId);
   }
 
-  async function pollState(want: string, timeoutMs: number) {
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
-      const snap = await getSession();
-      if (snap?.state === want) return snap;
-      await wait(300);
-    }
-    return undefined;
-  }
+  const pollState = createStatePoller(getSession, 300);
 
   /** Continue past any launch-time stop until a COBOL frame sits at `line` in a file whose basename matches. */
   async function reachCobolLine(line: number, fileBasename: string): Promise<boolean> {

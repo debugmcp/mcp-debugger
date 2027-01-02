@@ -11,7 +11,7 @@ import { fileURLToPath } from 'url';
 import { existsSync, rmSync, statSync, utimesSync } from 'fs';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { Client } from '@modelcontextprotocol/client';
-import { parseSdkToolResult, callToolSafely } from './smoke-test-utils.js';
+import { parseSdkToolResult, callToolSafely, createStatePoller } from './smoke-test-utils.js';
 import { skipIfSpawnBlocked } from '../test-utils/helpers/adapter-spawn.js';
 import { prepareCppExample, hasCppToolchain } from './cpp-example-utils.js';
 
@@ -101,15 +101,7 @@ describe.skipIf(SKIP_CPP)('MCP Server C/C++ Debugging Smoke Test @requires-cpp',
     return sessions.find(s => s.id === sessionId);
   }
 
-  async function pollStopped(timeoutMs: number): Promise<{ state?: string; exitCode?: number } | undefined> {
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
-      const snap = await getSession();
-      if (snap?.state === 'stopped') return snap;
-      await wait(300);
-    }
-    return undefined;
-  }
+  const pollState = createStatePoller(getSession, 300);
 
   /** Drive the session from a possible launch-time system stop to the user frame at `line`. */
   async function reachUserFrame(line: number): Promise<boolean> {
@@ -210,7 +202,7 @@ describe.skipIf(SKIP_CPP)('MCP Server C/C++ Debugging Smoke Test @requires-cpp',
       // (issue #223 tier: POSIX via CodeLLDB DAP output events, Windows via
       // the proxy's adapter-stdio forwarding).
       await callToolSafely(mcpClient!, 'continue_execution', { sessionId });
-      const stopped = await pollStopped(20000);
+      const stopped = await pollState('stopped', 20000);
       expect(stopped, 'program should run to completion after continue').toBeDefined();
       expect(stopped!.exitCode).toBe(0);
 
@@ -274,7 +266,7 @@ describe.skipIf(SKIP_CPP)('MCP Server C/C++ Debugging Smoke Test @requires-cpp',
       expect(names).toContain('count');
 
       await callToolSafely(mcpClient!, 'continue_execution', { sessionId });
-      const stopped = await pollStopped(20000);
+      const stopped = await pollState('stopped', 20000);
       expect(stopped).toBeDefined();
       expect(stopped!.exitCode).toBe(0);
     },
@@ -341,7 +333,7 @@ describe.skipIf(SKIP_CPP)('MCP Server C/C++ Debugging Smoke Test @requires-cpp',
       expect(localsByName.get('factor')).toBe('4');
 
       await callToolSafely(mcpClient!, 'continue_execution', { sessionId });
-      const stopped = await pollStopped(20000);
+      const stopped = await pollState('stopped', 20000);
       expect(stopped).toBeDefined();
       expect(stopped!.exitCode).toBe(0);
     },
@@ -502,7 +494,7 @@ describe.skipIf(SKIP_CPP)('MCP Server C/C++ Debugging Smoke Test @requires-cpp',
       const warning = (startResponse as { warning?: string }).warning;
       expect(warning).toMatch(/noDebug is true/);
 
-      const stopped = await pollStopped(20000);
+      const stopped = await pollState('stopped', 20000);
       expect(stopped, 'program should run to completion').toBeDefined();
       expect(stopped!.exitCode).toBe(0);
 
