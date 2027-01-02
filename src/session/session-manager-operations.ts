@@ -39,6 +39,7 @@ import { ProxyLauncher } from './launch/proxy-launcher.js';
 import { DebugLauncher } from './launch/debug-launcher.js';
 import { AttachController, type AttachRequest } from './attach/attach-controller.js';
 import { InFlightGuard } from './in-flight-guard.js';
+import { rootOfTree } from './run-facts.js';
 import {
   AttachResultData,
   CloseSessionOutcome,
@@ -250,6 +251,19 @@ export abstract class SessionManagerOperations extends SessionManagerData {
     this.pauseCoordinator,
     this.inFlight
   );
+
+  /**
+   * Whether a call that may change the target of `sessionId`'s tree holds its
+   * claim (issue #1654): an attach, or an attach-shaped start or restart.
+   * Claims are taken on roots only (a child is refused by name), so a child
+   * reads its root's.
+   */
+  targetChangeInFlight(sessionId: string): boolean {
+    const session = this.sessionStore.get(sessionId);
+    if (!session) return false;
+    const root = rootOfTree(session, (id) => this.sessionStore.get(id));
+    return this.inFlight.targetChangeInFlight(root.id);
+  }
 
   /**
    * Start (or dry-run) a launch-mode debug session. Delegates to the launcher,

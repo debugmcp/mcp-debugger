@@ -528,13 +528,14 @@ describe('SessionManagerOperations attach modes', () => {
     // that declares nothing. Retried once, then refused by name, state unchanged.
     describe('when the declaration cannot be read', () => {
       const refusal =
-        `Attach not started: the attach forms and keys the '${language}' adapter declares could not be read ` +
-        '(its factory did not load), so the target this request names cannot be checked. ' +
-        "list_supported_languages shows the adapter's status; the session is unchanged, retry once it loads.";
+        `Attach not started: the '${language}' adapter's declaration of the attach forms and keys it accepts could not be read, ` +
+        'so the target this request names cannot be checked. ' +
+        "list_supported_languages shows the adapter's status; the session is unchanged, and the attach can be retried.";
 
       it.each([
         ['rejects', () => Promise.reject(new Error('load failed'))],
-        ['answers no factory', () => Promise.resolve(undefined)]
+        ['answers no factory', () => Promise.resolve(undefined)],
+        ['throws synchronously', () => { throw new Error('getMetadata threw'); }]
       ])('refuses attach_to_process when the read %s twice', async (_, failure) => {
         vi.mocked(mockDependencies.adapterRegistry.getFactoryMetadata).mockImplementation(failure);
         const result = await operations.attachToProcess(mockSession.id, {

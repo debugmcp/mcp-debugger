@@ -226,8 +226,8 @@ export type AttachModesRead =
 /**
  * Read the language's factory declaration for an attach, telling a failed read
  * from a factory that declares nothing (issue #1654). The registry answers
- * undefined when it could not produce the factory, and may throw; either is
- * retried once. A read that still fails refuses the attach by name: without
+ * undefined when it could not produce the factory, and a factory's metadata
+ * may throw, synchronously or not; each is retried once. A read that still fails refuses the attach by name: without
  * the declaration the core cannot tell which keys choose the target, so it
  * must not report the PID as the process it attached to.
  */
@@ -236,7 +236,13 @@ export async function readAttachModes(
   getFactoryMetadata: (language: string) => Promise<{ modes?: AdapterModes } | undefined>
 ): Promise<AttachModesRead> {
   for (let attempt = 0; attempt < 2; attempt++) {
-    const metadata = await getFactoryMetadata(language).catch(() => undefined);
+    let metadata: { modes?: AdapterModes } | undefined;
+    try {
+      // A synchronous throw is a failed read too, not an escape.
+      metadata = await getFactoryMetadata(language);
+    } catch {
+      metadata = undefined;
+    }
     if (metadata) {
       return { ok: true, modes: metadata.modes };
     }

@@ -1091,15 +1091,16 @@ export const ErrorMessages = {
 
   /**
    * Refusal of an attach whose language's factory declaration could not be
-   * read, twice (issue #1654): without it the core cannot tell which keys
-   * choose the target. Given before the session changes state.
+   * read, twice (issue #1654): no factory, or a factory whose metadata throws.
+   * Without it the core cannot tell which keys choose the target. Given before
+   * the session changes state.
    * Used in: src/session/attach/attach-addressing.ts (readAttachModes)
    * @param language - The session's language
    */
   attachDeclarationUnreadable: (language: string) =>
-    `Attach not started: the attach forms and keys the '${language}' adapter declares could not be read ` +
-    `(its factory did not load), so the target this request names cannot be checked. ` +
-    `list_supported_languages shows the adapter's status; the session is unchanged, retry once it loads.`,
+    `Attach not started: the '${language}' adapter's declaration of the attach forms and keys it accepts could not be read, ` +
+    `so the target this request names cannot be checked. ` +
+    `list_supported_languages shows the adapter's status; the session is unchanged, and the attach can be retried.`,
 
   /**
    * Why a statement anchor was not re-resolved against the file on this host

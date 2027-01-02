@@ -52,14 +52,21 @@ export function tracksProgramTarget(
 }
 
 /**
- * Whether the run's target is not verified local (issues #899, #1654): an
- * attach whose locality is neither a PID nor loopback, or a start that
+ * Whether the run's target is not verified local (issues #899, #1654): a call
+ * that may change the target holds the session's claim (an attach, or an
+ * attach-shaped start or restart, still resolving where its target lives), or
+ * an attach whose locality is neither a PID nor loopback, or a start that
  * recorded a locality that is not (a direct start_debugging attach whose
  * target a command list chose). A file on this host is then not read as the
  * target's source. Any launch, and a direct attach that recorded nothing, is
  * local.
  */
-export function targetNotVerifiedLocal(attached: boolean, locality: AttachLocality | undefined): boolean {
+export function targetNotVerifiedLocal(
+  attached: boolean,
+  locality: AttachLocality | undefined,
+  targetChangeInFlight = false
+): boolean {
+  if (targetChangeInFlight) return true;
   const recorded = attached || locality !== undefined;
   return recorded && locality !== 'pid' && locality !== 'loopback';
 }
@@ -94,6 +101,12 @@ export interface RunFacts {
    * issue #1654).
    */
   targetLocality: Run['attachLocality'];
+  /**
+   * Set while a call that may change the target holds the session's claim
+   * (issue #1654). Only the server's reader (`runFactsFor`) can ask the guard;
+   * `runFactsOf` never sets it.
+   */
+  targetChangeInFlight?: true;
   /**
    * What the launch ran, after the adapter's transform. Undefined before a
    * launch, and for an attach: it debugs some other process, whatever the

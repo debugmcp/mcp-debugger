@@ -151,8 +151,13 @@ export async function readLineContext(
  * except when it records a locality: only one whose target a command list
  * chose does, as unknown (issue #1654), and it is then foreign too.
  */
-export function isForeignAttach(run: Pick<RunFacts, 'attached' | 'targetLocality'>): boolean {
-  return targetNotVerifiedLocal(run.attached, run.targetLocality);
+export function isForeignAttach(run: Pick<RunFacts, 'attached' | 'targetLocality' | 'targetChangeInFlight'>): boolean {
+  return targetNotVerifiedLocal(run.attached, run.targetLocality, run.targetChangeInFlight === true);
+}
+
+/** The locality a reader words its answer by: unknown while the target may be changing (issue #1654). */
+export function wordedLocality(run: Pick<RunFacts, 'targetLocality' | 'targetChangeInFlight'>): RunFacts['targetLocality'] {
+  return run.targetChangeInFlight ? 'unknown' : run.targetLocality;
 }
 
 /**
@@ -162,7 +167,11 @@ export function isForeignAttach(run: Pick<RunFacts, 'attached' | 'targetLocality
  */
 export function runFactsFor(ctx: ToolContext, sessionId: string): RunFacts | undefined {
   const session = ctx.sessionManager.getSession(sessionId);
-  return session ? runFactsOf(session, (id) => ctx.sessionManager.getSession(id)) : undefined;
+  if (!session) return undefined;
+  const facts = runFactsOf(session, (id) => ctx.sessionManager.getSession(id));
+  // The claim of a call that may change the target (issue #1654): the
+  // recorded locality is the previous run's until that call records its own.
+  return ctx.sessionManager.targetChangeInFlight(sessionId) ? { ...facts, targetChangeInFlight: true } : facts;
 }
 
 const ENDED_TARGET_REATTACH_SUFFIX = '. Re-attach to continue debugging.';

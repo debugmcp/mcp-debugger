@@ -1,11 +1,14 @@
 /**
- * A set_breakpoint that arrives while an attach-shaped start_debugging is
- * still starting (issue #1654, review Major 1). Whether a command list chose
- * the target is known only once the start has read the language's declaration
- * and resolved its arguments; until then the run reads as not verified local,
- * and from the moment the session is INITIALIZING it reads as what the start
- * resolved. A statement breakpoint is the probe: it is checked against the
- * file on this host only for a local target.
+ * A set_breakpoint that arrives while a call that may change the session's
+ * target is in flight (issue #1654, review rounds 1 and 2). An attach, or a
+ * start or restart whose arguments are attach-shaped, holds the session's
+ * claim from the moment the session manager accepts it; until it records where
+ * its new target lives, the recorded locality is the previous run's. While
+ * such a claim is held the run reads as not verified local, and when the call
+ * ends, returning or throwing, the recorded facts are whatever it wrote, or the
+ * previous run's untouched. An ordinary launch in flight keeps its local
+ * checks (issue #851). A statement breakpoint is the probe: it is checked
+ * against the file on this host only for a local target.
  *
  * Real dispatch over the real SessionManager and store (mock proxy).
  */
@@ -33,14 +36,14 @@ const DECLARES_COMMANDS: AdapterMetadata = {
   modes: { launch: true, attach: 'spawn', attachBy: ['processId'], attachTargetCommandKeys: ['processCreateCommands'] }
 };
 
-/** A promise the test releases: the start waits on it at one of its awaits. */
+/** A promise the test releases: the call waits on it at one of its awaits. */
 function gate<T>(value: T): { wait: () => Promise<T>; release: () => void } {
   let release!: () => void;
   const opened = new Promise<void>((resolve) => { release = resolve; });
   return { wait: () => opened.then(() => value), release };
 }
 
-describe('set_breakpoint while an attach-shaped start_debugging starts (#1654)', () => {
+describe('set_breakpoint while a call that may change the target is in flight (#1654)', () => {
   let core: DebugMcpServer;
   let dependencies: ReturnType<typeof createMockDependencies>;
   let callTool: Handler;
@@ -66,6 +69,7 @@ describe('set_breakpoint while an attach-shaped start_debugging starts (#1654)',
 
   afterEach(async () => {
     await core?.sessionManager.closeAllSessions().catch(() => undefined);
+    vi.restoreAllMocks();
     vi.clearAllMocks();
   });
 
@@ -77,7 +81,10 @@ describe('set_breakpoint while an attach-shaped start_debugging starts (#1654)',
     return JSON.parse(raw.content[0].text) as Record<string, unknown>;
   }
 
-  function start(sessionId: string, adapterLaunchConfig: Record<string, unknown>) {
+  const CHECKED_HERE = { success: true, line: 2, anchor: { statement: 'total = sum(prices)' } };
+  const NOT_CHECKED = { success: false, error: UNKNOWN_HOST_REFUSAL };
+
+  function startAttachShaped(sessionId: string, adapterLaunchConfig: Record<string, unknown>) {
     return core.sessionManager.startDebugging(
       sessionId, 'attach://remote', undefined, { request: 'attach', processId: 42 } as never, undefined, adapterLaunchConfig
     );
@@ -85,47 +92,96 @@ describe('set_breakpoint while an attach-shaped start_debugging starts (#1654)',
 
   const withCommands = { processCreateCommands: ['gdb-remote 127.0.0.1:1234'] };
 
-  it.each([
-    ['with processCreateCommands', withCommands, false],
-    ['without a target-command key', {}, true]
-  ])('%s: refused while the declaration is read, then as the start resolved it', async (_, config, localAfter) => {
-    const session = await core.sessionManager.createSession({ language: DebugLanguage.MOCK, executablePath: 'python' });
-    const declaration = gate(DECLARES_COMMANDS);
-    vi.mocked(dependencies.adapterRegistry.getFactoryMetadata).mockImplementationOnce(declaration.wait);
-    const started = start(session.id, config);
-    await vi.waitFor(() => expect(dependencies.adapterRegistry.getFactoryMetadata).toHaveBeenCalled());
+  describe('an attach-shaped start_debugging', () => {
+    it.each([
+      ['with processCreateCommands', withCommands, false],
+      ['without a target-command key', {}, true]
+    ])('%s: not checked while the declaration is read, then as the start recorded it', async (_, config, localAfter) => {
+      const session = await core.sessionManager.createSession({ language: DebugLanguage.MOCK, executablePath: 'python' });
+      const declaration = gate(DECLARES_COMMANDS);
+      vi.mocked(dependencies.adapterRegistry.getFactoryMetadata).mockImplementationOnce(declaration.wait);
+      const started = startAttachShaped(session.id, config);
+      await vi.waitFor(() => expect(dependencies.adapterRegistry.getFactoryMetadata).toHaveBeenCalled());
 
-    // Not yet known whether commands chose the target: not verified local.
-    expect(await setStatementBreakpoint(session.id)).toMatchObject({ success: false, error: UNKNOWN_HOST_REFUSAL });
+      expect(await setStatementBreakpoint(session.id)).toMatchObject(NOT_CHECKED);
 
-    declaration.release();
-    expect((await started).success).toBe(true);
-    const after = await setStatementBreakpoint(session.id);
-    if (localAfter) {
+      declaration.release();
+      expect((await started).success).toBe(true);
       // An ordinary direct start ends as before: checked against the file here.
-      expect(after).toMatchObject({ success: true, line: 2, anchor: { statement: 'total = sum(prices)' } });
-    } else {
-      expect(after).toMatchObject({ success: false, error: UNKNOWN_HOST_REFUSAL });
-    }
+      expect(await setStatementBreakpoint(session.id)).toMatchObject(localAfter ? CHECKED_HERE : NOT_CHECKED);
+    });
+
+    it.each([
+      ['with processCreateCommands', withCommands, false],
+      ['without a target-command key', {}, true]
+    ])('%s: not checked while the start awaits its port, then as the start recorded it', async (_, config, localAfter) => {
+      const session = await core.sessionManager.createSession({ language: DebugLanguage.MOCK, executablePath: 'python' });
+      const port = gate(12345);
+      vi.mocked(dependencies.mockNetworkManager.findFreePort).mockImplementationOnce(port.wait);
+      const started = startAttachShaped(session.id, config);
+      await vi.waitFor(() => expect(dependencies.mockNetworkManager.findFreePort).toHaveBeenCalled());
+
+      // The start holds a claim that may change the target: not verified local,
+      // with or without the key, until the start has ended.
+      expect(await setStatementBreakpoint(session.id)).toMatchObject(NOT_CHECKED);
+      port.release();
+      expect((await started).success).toBe(true);
+      expect(await setStatementBreakpoint(session.id)).toMatchObject(localAfter ? CHECKED_HERE : NOT_CHECKED);
+    });
+
+    it('that throws before the session changes leaves the previous run as it was', async () => {
+      const session = await core.sessionManager.createSession({ language: DebugLanguage.MOCK, executablePath: 'python' });
+      const managed = core.sessionManager.getSession(session.id)!;
+      // The previous run: a local PID attach, whose files are checked here.
+      managed.run.attachMode = true;
+      managed.run.attachLocality = 'pid';
+      const stop = vi.spyOn(core.sessionManager as unknown as { stopProxyPreservingSession: () => Promise<number> }, 'stopProxyPreservingSession')
+        .mockRejectedValueOnce(new Error('teardown failed'));
+
+      await expect(startAttachShaped(session.id, withCommands)).rejects.toThrow('teardown failed');
+      expect(stop).toHaveBeenCalled();
+      expect(managed.run).toMatchObject({ attachMode: true, attachLocality: 'pid' });
+      expect(core.sessionManager.getSession(session.id)?.state).toBe(session.state);
+      expect(await setStatementBreakpoint(session.id)).toMatchObject(CHECKED_HERE);
+    });
   });
 
-  it.each([
-    ['with processCreateCommands', withCommands, false],
-    ['without a target-command key', {}, true]
-  ])('%s: answered as the start resolved it while the start awaits its port', async (_, config, local) => {
-    const session = await core.sessionManager.createSession({ language: DebugLanguage.MOCK, executablePath: 'python' });
-    const port = gate(12345);
-    vi.mocked(dependencies.mockNetworkManager.findFreePort).mockImplementationOnce(port.wait);
-    const started = start(session.id, config);
-    await vi.waitFor(() => expect(dependencies.mockNetworkManager.findFreePort).toHaveBeenCalled());
+  describe('attach_to_process', () => {
+    it.each([
+      ['a session with no run', {}],
+      ['a session whose last run was a local PID attach', { attachMode: true, attachLocality: 'pid' as const }]
+    ])('on %s: not checked while the attach reads the declaration', async (_, previous) => {
+      const session = await core.sessionManager.createSession({ language: DebugLanguage.MOCK, executablePath: 'python' });
+      Object.assign(core.sessionManager.getSession(session.id)!.run, previous);
+      // Before the attach, the previous run's facts decide: none, or local.
+      expect(await setStatementBreakpoint(session.id)).toMatchObject(CHECKED_HERE);
+      const declaration = gate(DECLARES_COMMANDS);
+      vi.mocked(dependencies.adapterRegistry.getFactoryMetadata).mockImplementationOnce(declaration.wait);
+      const attached = core.sessionManager.attachToProcess(session.id, {
+        processId: 42, stopOnEntry: false, verifyTimeout: 50, adapterConfig: withCommands
+      });
+      await vi.waitFor(() => expect(dependencies.adapterRegistry.getFactoryMetadata).toHaveBeenCalled());
 
-    const during = await setStatementBreakpoint(session.id);
-    if (local) {
-      expect(during).toMatchObject({ success: true, line: 2 });
-    } else {
-      expect(during).toMatchObject({ success: false, error: UNKNOWN_HOST_REFUSAL });
-    }
-    port.release();
-    expect((await started).success).toBe(true);
+      expect(await setStatementBreakpoint(session.id)).toMatchObject(NOT_CHECKED);
+
+      declaration.release();
+      await attached;
+    });
+  });
+
+  describe('an ordinary launch in flight (issue #851)', () => {
+    it('keeps its local checks while it awaits its port, and after', async () => {
+      const session = await core.sessionManager.createSession({ language: DebugLanguage.MOCK, executablePath: 'python' });
+      const port = gate(12345);
+      vi.mocked(dependencies.mockNetworkManager.findFreePort).mockImplementationOnce(port.wait);
+      const started = core.sessionManager.startDebugging(session.id, FILE);
+      await vi.waitFor(() => expect(dependencies.mockNetworkManager.findFreePort).toHaveBeenCalled());
+
+      expect(await setStatementBreakpoint(session.id)).toMatchObject(CHECKED_HERE);
+      port.release();
+      expect((await started).success).toBe(true);
+      // Stored while the launch was starting, and kept for the launched run.
+      expect(core.sessionManager.getSession(session.id)?.breakpoints.size).toBe(1);
+    });
   });
 });

@@ -320,11 +320,13 @@ describe('readAttachModes (#1654 review, Major 4)', () => {
 
   it.each([
     ['rejects', () => Promise.reject(new Error('load failed'))],
-    ['answers no factory', () => Promise.resolve(undefined)]
+    ['answers no factory', () => Promise.resolve(undefined)],
+    ['throws synchronously', () => { throw new Error('getMetadata threw'); }]
   ])('refuses by name when the read %s twice', async (_, failure) => {
     const read = vi.fn(failure);
     const verdict = await readAttachModes('cpp', read);
-    expect(verdict).toMatchObject({ ok: false, error: expect.stringContaining("the attach forms and keys the 'cpp' adapter declares could not be read") });
+    expect(verdict).toMatchObject({ ok: false, error: expect.stringContaining("the 'cpp' adapter's declaration of the attach forms and keys it accepts could not be read") });
+    expect(verdict.ok ? '' : verdict.error).not.toContain('did not load');
     expect(read).toHaveBeenCalledTimes(2);
   });
 });

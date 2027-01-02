@@ -272,7 +272,10 @@ export class DebugLauncher {
         dryRunSpawn,
         adapterLaunchConfig,
         breakOnExceptions
-      )
+      ),
+      // An attach-shaped start may change the session's target (issue #1654);
+      // an ordinary launch does not, and keeps its local checks (issue #851).
+      () => isAttachShapedArgs(dapLaunchArgs)
     );
   }
 
@@ -450,20 +453,7 @@ export class DebugLauncher {
       `Attempting to start debugging for session ${sessionId}, script: ${scriptPath}, dryRunSpawn: ${dryRunSpawn}, dapLaunchArgs:`,
       sanitizePayloadForLogging(dapLaunchArgs)
     );
-    // An attach-shaped start (issue #1654): until its declaration is read and
-    // its arguments resolved, whether commands chose its target is not known,
-    // so before the first await the run reads as not verified local. A start
-    // that returns before it changes the session gives the value back; the
-    // start itself writes the final one as the session becomes INITIALIZING.
     const attachShaped = isAttachShapedArgs(dapLaunchArgs);
-    const priorLocality = session.run.attachLocality;
-    if (attachShaped) {
-      session.run.attachLocality = 'unknown';
-    }
-    const unchanged = <T>(result: T): T => {
-      if (attachShaped) session.run.attachLocality = priorLocality;
-      return result;
-    };
 
     // Fail fast when the adapter is known-unavailable (issue #360): consult
     // the same toolchain probe list_supported_languages reports, BEFORE any
@@ -478,7 +468,7 @@ export class DebugLauncher {
     if (!launchGate.available) {
       const error = ErrorMessages.launchUnavailable(session.language, launchGate.reason);
       this.ctx.logger.warn(`[SessionManager] ${error}`);
-      return unchanged({ success: false, state: session.state, error });
+      return { success: false, state: session.state, error };
     }
 
     // The test-runner preset gate (issue #985): a `testRunner` the language's
@@ -491,7 +481,7 @@ export class DebugLauncher {
         const verdict = classifyTestRunner(session.language, adapterLaunchConfig, factoryMeta?.modes);
         if (!verdict.ok) {
           this.ctx.logger.warn(`[SessionManager] ${verdict.error}`);
-          return unchanged({ success: false, state: session.state, error: verdict.error });
+          return { success: false, state: session.state, error: verdict.error };
         }
       } else {
         // The same fail-open as the attach gate (#903): a registry double
@@ -508,7 +498,7 @@ export class DebugLauncher {
     // the per-attempt resets below, so a paused program keeps running and the
     // previous run's output, exit code and stop stay readable.
     if (dryRunSpawn) {
-      return unchanged(await this.dryRun(session, { scriptPath, scriptArgs, dapLaunchArgs, adapterLaunchConfig, breakOnExceptions }));
+      return this.dryRun(session, { scriptPath, scriptArgs, dapLaunchArgs, adapterLaunchConfig, breakOnExceptions });
     }
 
     // The direct attach's address, from its effective arguments and the
@@ -520,7 +510,7 @@ export class DebugLauncher {
       const resolved = await this.proxyLauncher.resolveDirectAttach(session, dapLaunchArgs, adapterLaunchConfig);
       if (!resolved.ok) {
         this.ctx.logger.warn(`[SessionManager] ${resolved.error}`);
-        return unchanged({ success: false, state: session.state, error: resolved.error });
+        return { success: false, state: session.state, error: resolved.error };
       }
       directAttach = resolved.address;
     }
@@ -1077,7 +1067,11 @@ export class DebugLauncher {
     // check below, answered up front because attachMode is only written
     // after the attach's first awaits).
     return this.inFlight.run(sessionId, 'restart', 'restart_debugging', this.ctx, () =>
-      this.restart(this.ctx.getSession(sessionId))
+      this.restart(this.ctx.getSession(sessionId)),
+      // A restart replays the last start: attach-shaped, it may change the
+      // target too (issue #1654); a launch's, or an adapter's own restart of
+      // an attach, does not.
+      (session) => session.run.attachMode !== true && isAttachShapedArgs(session.run.lastLaunch?.dapLaunchArgs)
     );
   }
 

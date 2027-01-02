@@ -179,9 +179,12 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
       })
     );
     // Implementation (not mockResolvedValue) so it survives mock resets;
-    // undefined metadata lets the attach-'none' gate fall through while
-    // still being exercised (issue #435 part 4 review).
-    vi.mocked(adapterRegistry.getFactoryMetadata).mockImplementation(async () => undefined);
+    // a factory that declares no modes lets the attach-'none' gate fall
+    // through while still being exercised (issue #435 part 4 review).
+    // Not undefined: that is an unread declaration, refused (issue #1654).
+    vi.mocked(adapterRegistry.getFactoryMetadata).mockImplementation(async (language: string) => ({
+      language, displayName: language, version: '0.0.0', author: 'test', description: 'declares no modes'
+    }));
     // A vi.fn slot rather than MockProxyManagerFactory: tests below stub
     // `create` per case (`mockReturnValueOnce`, a throwing implementation).
     const proxyManagerFactory: IProxyManagerFactory = {

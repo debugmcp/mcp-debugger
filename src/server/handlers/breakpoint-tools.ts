@@ -16,7 +16,7 @@ import {
 import type { FunctionBreakpointRemoval } from '../../session/session-manager-operations.js';
 import type { ToolContext, ToolHandler } from '../tool-context.js';
 import { requireSessionId, type WithSessionId } from '../tool-validation.js';
-import { debuggerOffWhyFor, describeStaleBuild, isForeignAttach, readLineContext, runFactsFor } from './shared.js';
+import { debuggerOffWhyFor, describeStaleBuild, isForeignAttach, readLineContext, runFactsFor, wordedLocality } from './shared.js';
 import {
   endedWithoutProgramTarget,
   NO_PROGRAM_TARGET_CONNECTED_MESSAGE,
@@ -289,7 +289,7 @@ async function setLineBreakpointBranch(ctx: ToolContext, args: WithSessionId): P
       ...(hostFileIsForeign
         ? {
             note:
-              run?.targetLocality === 'remote'
+              run && wordedLocality(run) === 'remote'
                 ? 'content and context omitted: the target of this attach is not on the mcp-debugger host, so the host file is not the debuggee\'s source'
                 : 'content and context omitted: the target host of this attach is not known, so the host file may not be the debuggee\'s source'
           }

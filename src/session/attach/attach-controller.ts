@@ -97,8 +97,11 @@ export class AttachController {
     sessionId: string,
     attachConfig: AttachRequest
   ): Promise<DebugResult<AttachResultData>> {
+    // An attach may change the session's target: until it records where the
+    // new one lives, the run reads as not verified local (issue #1654).
     return this.inFlight.run(sessionId, 'attach', 'attach_to_process', this.ctx, () =>
-      this.attach(sessionId, attachConfig)
+      this.attach(sessionId, attachConfig),
+      () => true
     );
   }
 
