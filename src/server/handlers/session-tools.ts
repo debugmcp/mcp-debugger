@@ -12,7 +12,7 @@ import { isContainerRuntime } from '../../utils/container-path-utils.js';
 import type { ToolContext, ToolHandler } from '../tool-context.js';
 import { assertPlainObjectArg, requireSessionId } from '../tool-validation.js';
 import { attachRequestFromArgs, carriesLastStop, emittableStopInfo, hoistAttachFootprint, hoistStopLanding, successWarning } from './shared.js';
-import { namesAttachTarget } from '../../session/attach/attach-addressing.js';
+import { resolveAttachAddress } from '../../session/attach/attach-addressing.js';
 import { failureResult, jsonResult, rethrowAsMcpError, type ToolResult } from '../tool-result.js';
 
 function loggedError(error: unknown) {
@@ -31,14 +31,6 @@ export const createDebugSessionTool: ToolHandler = async (ctx, args, _toolName, 
   // Validate before creating the session so a bad argument does
   // not leave an orphan session behind (issue #336).
   assertPlainObjectArg(args.adapterConfig, 'adapterConfig');
-  // The call names an attach target — port, processId or an adapterConfig
-  // URI/info-file key; host alone does not — so build the request
-  // attach_to_process would send, now: an invalid breakOnExceptions is
-  // refused before any session exists (issue #905). The addressing gate
-  // inside the controller then refuses what the language does not take, as
-  // for attach_to_process — with the session already created.
-  const attachRequest = namesAttachTarget(args) ? attachRequestFromArgs(args) : undefined;
-
   // Ensure requested language is among dynamically supported ones
   const supported = await ctx.getSupportedLanguagesAsync();
   const lang = (args.language || DebugLanguage.PYTHON) as DebugLanguage;
@@ -53,6 +45,14 @@ export const createDebugSessionTool: ToolHandler = async (ctx, args, _toolName, 
     throw new UnsupportedLanguageError(lang, supported);
   }
 
+  // Use the same factory declaration as the attach controller before a
+  // session exists. Validate attach-only arguments only for that route.
+  const registry = ctx.getAdapterRegistry();
+  const metadata = await registry?.getFactoryMetadata?.(requested).catch(() => undefined);
+  const address = resolveAttachAddress(args, args.adapterConfig, metadata?.modes);
+  if (address.inlineAttach && address.error) return jsonResult({ success: false, message: inlineAttachFailure(address.error, undefined) });
+  const attachRequest = address.inlineAttach ? attachRequestFromArgs(args) : undefined;
+
   // Fail fast when the adapter can't do ANYTHING here (issue
   // #360). A failed launch-toolchain probe alone must not block
   // session creation: the caller may intend to attach (with or
@@ -63,12 +63,11 @@ export const createDebugSessionTool: ToolHandler = async (ctx, args, _toolName, 
   {
     const launchGate = await checkLaunchToolchain(
       requested,
-      ctx.getAdapterRegistry(),
+      registry,
       ctx.validationCache,
       ctx.logger
     );
     if (!launchGate.available) {
-      const registry = ctx.getAdapterRegistry();
       const attachMechanism = await (async () => {
         try {
           const factory = typeof registry?.getFactory === 'function'
@@ -188,11 +187,15 @@ export const createDebugSessionTool: ToolHandler = async (ctx, args, _toolName, 
       releaseIdleHold();
     }
   } else {
-    // Launch mode: just create the session
+    // Creation does not retain adapterConfig for start_debugging.
+    const keys = Object.keys(args.adapterConfig ?? {}).map(key => `adapterConfig.${key}`);
     return jsonResult({
       success: true,
       sessionId: sessionInfo.id,
-      message: `Created ${sessionInfo.language} debug session: ${sessionInfo.name}`
+      message: `Created ${sessionInfo.language} debug session: ${sessionInfo.name}`,
+      ...(keys.length ? {
+        warning: `This launch session ignored ${keys.join(', ')}, so pass launch options in start_debugging.adapterLaunchConfig.`
+      } : {})
     });
   }
 };

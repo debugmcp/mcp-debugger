@@ -16,6 +16,7 @@ import {
   type ToolchainDescription
 } from '@debugmcp/shared';
 import { JavascriptDebugAdapter } from './javascript-debug-adapter.js';
+import { JS_SUPPORTED_LAUNCH_KEYS } from './utils/launch-config.js';
 import { resolveJsDebugServer } from './utils/js-debug-resolver.js';
 import fs from 'fs';
 import path from 'path';
@@ -48,6 +49,7 @@ const metadata: AdapterMetadata = {
     // A local PID (the inspector is activated for it, #871), an inspector
     // host:port, or a websocketAddress under adapterConfig (issue #903)
     attachBy: ['processId', 'port', 'adapterConfig'],
+    launchKeys: JS_SUPPORTED_LAUNCH_KEYS,
     attachAliases: { address: 'host', attachSimplePort: 'port', websocketAddress: 'uri' }
   },
   // Placeholder icon (base64-encoded empty SVG)

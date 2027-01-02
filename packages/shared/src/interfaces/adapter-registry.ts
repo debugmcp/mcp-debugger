@@ -222,8 +222,12 @@ export interface AdapterModes {
    * local process and can supply the PID on its own. Host and port aliases name one
    * component, a URI supplies both, and an opaque endpoint (e.g. a
    * discovery file) cannot be checked against either before attaching.
+   * A discovery selector can accompany an explicit endpoint.
    */
-  attachAliases?: Readonly<Record<string, 'processId' | 'host' | 'port' | 'uri' | 'opaque'>>;
+  attachAliases?: Readonly<Record<string, 'processId' | 'host' | 'port' | 'uri' | 'opaque' | 'discovery'>>;
+
+  /** Launch options whose presence alone must not switch creation to attach. */
+  launchKeys?: readonly string[];
 
   /**
    * One-line remedies the core quotes when a request uses a top-level form
