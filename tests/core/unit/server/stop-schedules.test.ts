@@ -2660,7 +2660,7 @@ it('discards a landing and all effects if source enrichment outlives the stop', 
     body.stackFrames[0].source.path = resolve('app.mock');
     return body;
   });
-  vi.spyOn(s.server.lineReader, 'getLineContext').mockImplementationOnce(async () => {
+  vi.spyOn(s.server['sourceProvider']['lineReader'], 'getLineContext').mockImplementationOnce(async () => {
     entered.release();
     await held.wait;
     return undefined as never;
