@@ -376,9 +376,10 @@ describe('cobol shim PERFORM-aware stepping', () => {
   });
 
   it('delivers the original worker pause and later events without a thread scan', async () => {
-    const { engine, client, rig, logs } = await running();
+    const { engine, client, rig } = await running();
     rig.position = frame(9, 'worker', undefined, 0);
     engine.on('threads', () => new Promise(() => {}));
+    await client.request('pause', { threadId: 1 });
     const pause = { reason: 'pause', threadId: 9 };
     engine.emit('stopped', pause);
     engine.emit('thread', { reason: 'started', threadId: 2 });
@@ -386,7 +387,6 @@ describe('cobol shim PERFORM-aware stepping', () => {
     expect(client.events('stopped').map(event => event.body)).toEqual([pause]);
     expect(client.events('stopped')[0].seq).toBeLessThan(later.seq);
     expect(engine.received('threads')).toHaveLength(0);
-    expect(logs.some(line => line.includes('stop retarget failed'))).toBe(false);
     expect(armed(rig)).toEqual(['0x7ff6e194181e', '']);
   });
 
