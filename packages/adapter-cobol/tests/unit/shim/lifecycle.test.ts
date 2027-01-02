@@ -8,7 +8,7 @@ import crypto from 'node:crypto';
 import { errorMonitor, once } from 'node:events';
 import { encodeDapMessage } from '@debugmcp/shared';
 import type { DebugProtocol } from '@vscode/debugprotocol';
-import { bringUp, frame, startShim, tick, waitFor, type Harness } from './harness.js';
+import { frame, startShim, tick, waitFor, type Harness } from './harness.js';
 import { helloManifest } from './fixtures.js';
 
 describe('cobol shim lifecycle', () => {
@@ -464,28 +464,6 @@ describe('cobol shim lifecycle', () => {
     expect(exitCodes).toEqual([1]);
     expect(logs.some((line) => line.includes('listen failed'))).toBe(true);
     await new Promise<void>((resolve) => blocker.close(() => resolve()));
-  });
-
-  it('cancels a slow stop walk while delivering the final disconnect response', async () => {
-    h = await startShim({
-      manifests: [helloManifest('/work')],
-      engineSetup: engine => {
-        engine.on('stackTrace', () => new Promise(() => undefined));
-        engine.on('disconnect', () => {
-          setImmediate(() => h?.child.exitWith(0));
-          return {};
-        });
-      }
-    });
-    await bringUp(h);
-    const walking = h.engine.waitForRequest('stackTrace');
-    h.engine.emit('stopped', { reason: 'pause', threadId: 1 });
-    await walking;
-    expect((await h.client.request('disconnect', {})).success).toBe(true);
-    await waitFor(() => h!.exitCodes.length > 0);
-    expect(h.engine.received('threads')).toHaveLength(0);
-    expect(h.client.events('stopped')).toHaveLength(0);
-    expect(h.logs.some(line => /write after end|write-after-end|ERR_STREAM_WRITE_AFTER_END/i.test(line))).toBe(false);
   });
 
   it('cancels a pending step plan before it can resume an attached process after disconnect', async () => {

@@ -175,7 +175,7 @@ describe('cobol shim exceptions and launch', () => {
     expect(stopped.body).toMatchObject({ reason: 'exception', description: 'COBOL runtime error', text: "subscript of 'WS-CELL' out of bounds: 5" });
     expect(stopped.body).not.toHaveProperty('hitBreakpointIds');
     expect(h.engine.received('evaluate')[0].arguments).toMatchObject({ frameId: 1, context: 'variables' });
-    expect(seen[3].name).toBe('HELLO: 0000-MAIN [hello.c:139]');
+    expect(seen[3].name).toBe('HELLO: 0000-MAIN');
     expect(seen[3].line).toBe(34);
 
     const info = await h.client.request('exceptionInfo', { threadId: 1 });

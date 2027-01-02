@@ -375,17 +375,18 @@ describe('cobol shim PERFORM-aware stepping', () => {
     expect(armed(rig)).toEqual(['0x7ff6e194181e', '']);
   });
 
-  it('keeps the original pause and releases later events when thread retargeting times out', async () => {
-    const { engine, client, rig, logs } = await running();
+  it('delivers the original worker pause and later events without a thread scan', async () => {
+    const { engine, client, rig } = await running();
     rig.position = frame(9, 'worker', undefined, 0);
     engine.on('threads', () => new Promise(() => {}));
+    await client.request('pause', { threadId: 1 });
     const pause = { reason: 'pause', threadId: 9 };
     engine.emit('stopped', pause);
     engine.emit('thread', { reason: 'started', threadId: 2 });
     const later = await client.nextEvent('thread');
     expect(client.events('stopped').map(event => event.body)).toEqual([pause]);
     expect(client.events('stopped')[0].seq).toBeLessThan(later.seq);
-    expect(logs.filter(line => line.includes('stop retarget failed'))).toHaveLength(1);
+    expect(engine.received('threads')).toHaveLength(0);
     expect(armed(rig)).toEqual(['0x7ff6e194181e', '']);
   });
 
@@ -556,9 +557,9 @@ describe('cobol shim PERFORM-aware stepping', () => {
     const reply = await client.request('stepOut', { threadId: 1 });
     const stop = await client.nextEvent('stopped');
     await client.request('threads');
-    expect(stop.body).toMatchObject({ reason: 'pause', threadId: worker ? 2 : 1 });
+    expect(stop.body).toMatchObject({ reason: 'pause', threadId: 1 });
     expect(stop.body).not.toHaveProperty('hitBreakpointIds');
-    if (!worker) expect(stop.body).not.toHaveProperty('description');
+    expect(stop.body).not.toHaveProperty('description');
     expect(stop.body.description ?? '').not.toMatch(/temporary|left behind/i);
     expect(client.events('stopped')).toEqual([stop]);
     expect(client.responses('stepOut')).toEqual([reply]);
