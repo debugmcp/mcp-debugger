@@ -147,7 +147,7 @@ const COBOL_FORWARDED_ATTACH_KEYS = [
 ] as const;
 
 /** The build options that only mean something together with `sources`. */
-const COBOL_REGENERATION_OPTION_KEYS = ['dialect', 'format', 'copybookDirs', 'cobcFlags', 'runtimeChecks', 'forceRebuild'] as const;
+const COBOL_REGENERATION_OPTION_KEYS = ['runner', 'dialect', 'format', 'copybookDirs', 'cobcFlags', 'runtimeChecks', 'forceRebuild'] as const;
 
 /**
  * Attach keys transformAttachConfig consumes (into the manifest regeneration and the
@@ -155,6 +155,7 @@ const COBOL_REGENERATION_OPTION_KEYS = ['dialect', 'format', 'copybookDirs', 'co
  * from the attach request.
  */
 const COBOL_CONSUMED_ATTACH_KEYS = [
+  'runner',
   'cwd',
   'manifestDirs',
   'engineScopes',
@@ -169,6 +170,7 @@ const COBOL_CONSUMED_ATTACH_KEYS = [
 
 /** Attach sugar over CodeLLDB's attach keys: the manifest sources and the build options they were compiled with. */
 interface CobolAttachExtras {
+  runner?: 'cobcrun';
   manifestDirs?: string[];
   engineScopes?: boolean;
   /** Sources of the running program; the manifest is regenerated from them by a translate-only `cobc -C`. */
@@ -186,6 +188,8 @@ type CobolBuildOptions = Pick<CobolBuildRequest, 'dialect' | 'format' | 'copyboo
 
 /** The build options a manifest regeneration takes (the binary is not rebuilt; these must match how it was compiled). */
 interface ManifestRegenerationOptions extends CobolBuildOptions {
+  attach?: boolean;
+  runner?: 'cobcrun';
   sources: string[];
   /** Ready manifests the caller also supplied: without cobc the session still has those. */
   manifestDirs: string[];
@@ -657,6 +661,7 @@ export class CobolDebugAdapter extends EventEmitter implements IDebugAdapter {
       }
       if (absSources.length > 0) {
         const artifactDir = await this.regenerateManifest(cobc, programPath, {
+          runner,
           sources: absSources,
           manifestDirs: userManifestDirs,
           ...buildOptions
@@ -869,7 +874,7 @@ export class CobolDebugAdapter extends EventEmitter implements IDebugAdapter {
         AdapterErrorCode.UNSUPPORTED_OPERATION
       );
     }
-    const { manifestDirs, engineScopes, sources, dialect, format, copybookDirs, cobcFlags, runtimeChecks, forceRebuild, ...passthrough } = rest;
+    const { runner, manifestDirs, engineScopes, sources, dialect, format, copybookDirs, cobcFlags, runtimeChecks, forceRebuild, ...passthrough } = rest;
     const baseDir = typeof cwd === 'string' && cwd.length > 0 ? cwd : process.cwd();
     const userManifestDirs = (manifestDirs ?? []).map((d) => path.resolve(baseDir, d));
     const absSources = (sources ?? []).map((s) => path.resolve(baseDir, s));
@@ -892,6 +897,8 @@ export class CobolDebugAdapter extends EventEmitter implements IDebugAdapter {
       const anchor = program ?? absSources[0];
       const budget = typeof timeout === 'number' && timeout > 0 ? timeout : 30_000;
       const artifactDir = await this.regenerateManifest(await this.locateCobc(), anchor, {
+        attach: true,
+        runner,
         sources: absSources,
         manifestDirs: userManifestDirs,
         timeoutMs: Math.max(5_000, budget - 5_000),
@@ -902,7 +909,7 @@ export class CobolDebugAdapter extends EventEmitter implements IDebugAdapter {
       }
     } else {
       // The build options describe the regeneration: without `sources` there is none.
-      const given = { dialect, format, copybookDirs, cobcFlags, runtimeChecks, forceRebuild };
+      const given = { runner, dialect, format, copybookDirs, cobcFlags, runtimeChecks, forceRebuild };
       // Named in the attach answer's warning, not only the log (issue #908).
       for (const key of COBOL_REGENERATION_OPTION_KEYS.filter((option) => given[option] !== undefined)) {
         this.diagnostics.push({

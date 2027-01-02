@@ -15,7 +15,7 @@
  * strict`, the tests' setting) because it would be misrouted silently.
  */
 import type { DebugProtocol } from '@vscode/debugprotocol';
-import type { CobolSection } from '../manifest/schema.js';
+import type { CobolSection, CobolSourceFile } from '../manifest/schema.js';
 import type { CobolShimSessionOptions } from '../shim-protocol.js';
 import { BreakpointTable } from './breakpoint-table.js';
 import type { ShimLogger } from './logger.js';
@@ -45,6 +45,8 @@ export interface CachedFrame {
   section?: string;
   sourcePath?: string;
   line?: number;
+  /** Reused by internal stack fetches for this stop only. */
+  liveStatement?: { source: CobolSourceFile; line: number };
   /** Set when the engine reported a generated-C location that the line map translated. */
   remappedFromC?: { path: string; line: number };
   /**
@@ -186,6 +188,15 @@ export class SessionState {
   /** A frame id for a synthesised frame of this generation. */
   allocFrameId(): number {
     return this.nextFrameId++;
+  }
+
+  /** Internal reads may have cached the previous map before the first client stack. */
+  dropProgramFrames(program: ProgramEntry): void {
+    for (const [id, frame] of this.frames) {
+      if (frame.program !== program) continue;
+      this.frames.delete(id);
+      this.deepFetched.delete(frame.threadId);
+    }
   }
 
   cacheFrame(frame: CachedFrame): void {

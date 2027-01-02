@@ -24,6 +24,8 @@ export const MANIFEST_SUFFIX = '.cobol-symbols.json';
 
 /** A program together with the manifest (translation unit) it came from. */
 export interface ProgramEntry {
+  /** Fixed on the first conclusive module read in this session. */
+  statementMode?: 'maintained' | 'unmaintained';
   program: CobolProgram;
   manifest: CobolManifest;
   /** Normalised path of the program's own source file (`sources[program.sourceFileId]`). */
