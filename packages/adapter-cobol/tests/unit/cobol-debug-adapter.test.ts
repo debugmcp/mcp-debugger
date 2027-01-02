@@ -967,6 +967,13 @@ describe('CobolDebugAdapter', () => {
       vi.stubEnv('DAP_TRACE_FILE', undefined);
     });
 
+    it('resolves a relative trace against the worker cwd before the shim changes directory', () => {
+      vi.stubEnv('DAP_TRACE_FILE', 'traces/mine.ndjson');
+      vi.stubEnv('MCP_WORKSPACE_ROOT', path.resolve('workspace'));
+      const { args } = adapter.buildAdapterCommand(adapterConfig());
+      expect(args[args.indexOf('--engine-trace') + 1]).toBe(path.resolve('traces', 'shim-engine-trace-s1.ndjson'));
+    });
+
     it('passes no engine trace by default', () => {
       expect(adapter.buildAdapterCommand(adapterConfig()).args).not.toContain('--engine-trace');
     });
@@ -981,7 +988,7 @@ describe('CobolDebugAdapter', () => {
     it('puts the engine trace in the directory of an explicit DAP_TRACE_FILE', () => {
       vi.stubEnv('DAP_TRACE_FILE', path.join('/traces', 'mine.ndjson'));
       const { args } = adapter.buildAdapterCommand(adapterConfig());
-      expect(args[args.indexOf('--engine-trace') + 1]).toBe(path.join('/traces', 'shim-engine-trace-s1.ndjson'));
+      expect(args[args.indexOf('--engine-trace') + 1]).toBe(path.resolve('/traces', 'shim-engine-trace-s1.ndjson'));
     });
 
     it('passes no engine trace for DAP_TRACE=0 or without a log dir', () => {

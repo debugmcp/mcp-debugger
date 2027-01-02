@@ -16,7 +16,7 @@
  * cap with one truncation marker. Nothing here may throw into the message path:
  * a file that cannot be written turns the trace off.
  */
-import { closeSync, openSync, writeSync } from 'node:fs';
+import { closeSync, fstatSync, openSync, writeSync } from 'node:fs';
 import { sanitizePayloadForLogging } from '@debugmcp/shared';
 
 export const DEFAULT_ENGINE_TRACE_MAX_BYTES = 50 * 1024 * 1024;
@@ -42,6 +42,44 @@ function replacer(_key: string, value: unknown): unknown {
   return typeof value === 'bigint' ? `0x${value.toString(16)}` : value;
 }
 
+const MAX_RECORD_BYTES = 1024 * 1024;
+
+// Bound the traversal before the sanitizer copies the tree and runs regexes on
+// strings. Charge each node as well as text, then check exact encoded bytes
+// after escaping. Stop at the first excess without visiting later fields.
+function oversized(payload: unknown): { length?: number } | undefined {
+  let remaining = MAX_RECORD_BYTES;
+  const ancestors = new Set<object>();
+  function visit(value: unknown, depth: number): { length?: number } | undefined {
+    if (typeof value === 'string') {
+      if (value.length > remaining || (remaining -= Buffer.byteLength(value)) < 0) {
+        return { length: value.length };
+      }
+    }
+    remaining -= 8;
+    if (remaining < 0 || depth > 100) return {};
+    if (!value || typeof value !== 'object' || ancestors.has(value)) return;
+    ancestors.add(value);
+    if (Array.isArray(value)) {
+      if (value.length * 8 > remaining) return { length: value.length };
+      for (const item of value) {
+        const excess = visit(item, depth + 1);
+        if (excess) return excess;
+      }
+    } else {
+      for (const key in value) {
+        if (!Object.hasOwn(value, key)) continue;
+        remaining -= key.length;
+        if (remaining < 0) return { length: key.length };
+        const excess = visit((value as Record<string, unknown>)[key], depth + 1);
+        if (excess) return excess;
+      }
+    }
+    ancestors.delete(value);
+  }
+  return visit(payload, 0);
+}
+
 export function createEngineTrace(file: string | undefined, options: { maxBytes?: number } = {}): EngineTrace {
   if (!file) {
     return NOOP_ENGINE_TRACE;
@@ -51,37 +89,65 @@ export function createEngineTrace(file: string | undefined, options: { maxBytes?
   let written = 0;
   let stopped = false;
 
-  const append = (line: string): void => {
-    fd ??= openSync(file, 'a');
-    writeSync(fd, line);
+  const append = (descriptor: number, line: Buffer): void => {
+    let offset = 0;
+    while (offset < line.length) {
+      try {
+        const count = writeSync(descriptor, line, offset, line.length - offset);
+        if (count === 0) throw new Error('trace write made no progress');
+        written += count;
+        offset += count;
+      } catch {
+        // A transient failure may still let us finish this JSON line. On a
+        // second failure try only the newline, never loop on a stalled fd.
+        const retry = !stopped && offset > 0;
+        stopped = true;
+        if (retry) continue;
+        if (offset) written += writeSync(descriptor, '\n');
+        break;
+      }
+    }
   };
 
   const record = (conn: string, direction: string, payload: unknown): void => {
     if (stopped) return;
-    let line: string;
     try {
-      line = JSON.stringify({ ts: new Date().toISOString(), conn, direction, payload: sanitizePayloadForLogging(payload) }, replacer) + '\n';
+      if (fd === undefined) {
+        fd = openSync(file, 'a');
+        written = fstatSync(fd).size;
+      }
+    } catch {
+      stopped = true;
+      return;
+    }
+    const ts = new Date().toISOString();
+    let line: Buffer;
+    try {
+      const excess = oversized(payload);
+      const header = { ts, conn, direction };
+      const entry = excess ? { ...header, truncated: true, ...excess }
+        : { ...header, payload: sanitizePayloadForLogging(payload) };
+      line = Buffer.from(JSON.stringify(entry, replacer) + '\n');
+      if (line.length > MAX_RECORD_BYTES) {
+        line = Buffer.from(JSON.stringify({ ...header, truncated: true, bytes: line.length }) + '\n');
+      }
     } catch {
       // An unserialisable payload loses its one record.
       return;
     }
     try {
-      const bytes = Buffer.byteLength(line, 'utf8');
-      if (written + bytes > maxBytes) {
+      if (written + line.length > maxBytes) {
         stopped = true;
-        append(JSON.stringify({ ts: new Date().toISOString(), conn, truncated: true, reason: `trace byte cap ${maxBytes} reached` }) + '\n');
-        return;
+        line = Buffer.from(JSON.stringify({ ts, conn, truncated: true, reason: `trace byte cap ${maxBytes} reached` }) + '\n');
       }
-      append(line);
-      written += bytes;
+      append(fd, line);
     } catch {
-      // A file that cannot be opened or written ends the trace rather than failing every message.
       stopped = true;
     }
   };
 
   return {
-    enabled: true,
+    get enabled() { return !stopped; },
     wire: (direction, payload) => record('shim-engine', direction, payload),
     note: (payload) => record('shim-step', 'note', payload),
     close: () => {

@@ -229,7 +229,7 @@ interface ExecutablePathCacheEntry {
 function engineTracePath(config: AdapterConfig): string | undefined {
   const explicit = process.env.DAP_TRACE_FILE;
   if (explicit) {
-    return path.join(path.dirname(explicit), shimEngineTraceFileName(config.sessionId));
+    return path.join(path.dirname(path.resolve(explicit)), shimEngineTraceFileName(config.sessionId));
   }
   const flag = (process.env.DAP_TRACE ?? '').toLowerCase();
   if ((flag !== '1' && flag !== 'true') || !config.logDir) {

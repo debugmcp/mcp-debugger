@@ -56,11 +56,11 @@ export interface EngineRequester {
 }
 
 type Pending<TMeta> =
-  | { kind: 'client'; clientSeq: number; command: string; meta: TMeta; sentAt: number }
+  | { kind: 'client'; clientSeq: number; command: string; meta: TMeta; sentAt: number | undefined }
   | {
       kind: 'shim';
       command: string;
-      sentAt: number;
+      sentAt: number | undefined;
       resolve: (response: DebugProtocol.Response) => void;
       reject: (error: Error) => void;
       timer: NodeJS.Timeout;
@@ -99,15 +99,18 @@ export class EngineClient<TMeta = unknown> implements EngineRequester {
         return;
       }
       const seq = ++this.seq;
+      const request: DebugProtocol.Request = { seq, type: 'request', command, arguments: args };
+      if (this.trace.enabled) this.trace.wire('out', request);
+      const sentAt = this.trace.enabled ? Date.now() : undefined;
       const timer = setTimeout(() => {
         if (this.pending.delete(seq)) {
           this.logger.warn(`engine request timed out: ${command} (seq ${seq})`);
-          this.trace.note({ engine: 'timeout', command, seq, timeoutMs });
+          if (this.trace.enabled) this.trace.note({ engine: 'timeout', command, seq, timeoutMs });
           // Reject on schedule, but allow an owner to observe one late answer until cleanup.
           if (late && !late.signal.aborted) {
             const forget = () => { this.pending.delete(seq); };
             late.signal.addEventListener('abort', forget, { once: true });
-            this.pending.set(seq, { kind: 'shim', command, sentAt: Date.now(), timer, reject: forget, resolve: response => {
+            this.pending.set(seq, { kind: 'shim', command, sentAt, timer, reject: forget, resolve: response => {
               late.signal.removeEventListener('abort', forget);
               late.receive(response);
             } });
@@ -115,9 +118,8 @@ export class EngineClient<TMeta = unknown> implements EngineRequester {
           reject(new EngineTimeoutError(command, timeoutMs));
         }
       }, timeoutMs);
-      this.pending.set(seq, { kind: 'shim', command, sentAt: Date.now(), resolve, reject, timer });
-      const request: DebugProtocol.Request = { seq, type: 'request', command, arguments: args };
-      this.write(request);
+      this.pending.set(seq, { kind: 'shim', command, sentAt, resolve, reject, timer });
+      this.socket.write(encodeDapMessage(request));
     });
   }
 
@@ -128,7 +130,7 @@ export class EngineClient<TMeta = unknown> implements EngineRequester {
       return false;
     }
     const seq = ++this.seq;
-    this.pending.set(seq, { kind: 'client', clientSeq: request.seq, command: request.command, meta, sentAt: Date.now() });
+    this.pending.set(seq, { kind: 'client', clientSeq: request.seq, command: request.command, meta, sentAt: this.trace.enabled ? Date.now() : undefined });
     this.write({ ...request, seq });
     return true;
   }
@@ -144,7 +146,7 @@ export class EngineClient<TMeta = unknown> implements EngineRequester {
   /** What the engine still owes, for the trace's snapshot at a disconnect. */
   pendingSnapshot(): Array<{ seq: number; kind: 'client' | 'shim'; command: string; ageMs: number }> {
     const now = Date.now();
-    return [...this.pending].map(([seq, pending]) => ({ seq, kind: pending.kind, command: pending.command, ageMs: now - pending.sentAt }));
+    return [...this.pending].map(([seq, pending]) => ({ seq, kind: pending.kind, command: pending.command, ageMs: now - (pending.sentAt ?? now) }));
   }
 
   close(): void {
@@ -154,7 +156,7 @@ export class EngineClient<TMeta = unknown> implements EngineRequester {
   }
 
   private write(message: DebugProtocol.ProtocolMessage): void {
-    this.trace.wire('out', message);
+    if (this.trace.enabled) this.trace.wire('out', message);
     this.socket.write(encodeDapMessage(message));
   }
 
@@ -165,7 +167,7 @@ export class EngineClient<TMeta = unknown> implements EngineRequester {
   }
 
   private dispatch(message: DebugProtocol.ProtocolMessage): void {
-    this.trace.wire('in', message);
+    if (this.trace.enabled) this.trace.wire('in', message);
     switch (message.type) {
       case 'response':
         this.onResponse(message as DebugProtocol.Response);
@@ -206,7 +208,7 @@ export class EngineClient<TMeta = unknown> implements EngineRequester {
       return;
     }
     this.closed = true;
-    this.trace.note({ engine: 'socket-closed', pending: this.pendingSnapshot() });
+    if (this.trace.enabled) this.trace.note({ engine: 'socket-closed', pending: this.pendingSnapshot() });
     for (const [seq, pending] of this.pending) {
       if (pending.kind === 'shim') {
         clearTimeout(pending.timer);

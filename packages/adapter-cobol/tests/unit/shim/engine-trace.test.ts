@@ -3,11 +3,19 @@
  * message it sends to or receives from the engine, plus the step machine's decisions,
  * in the DAP trace's record shape. Off unless a file is given; never throws.
  */
-import { afterEach, describe, expect, it } from 'vitest';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { writeSync, writeFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createEngineTrace, NOOP_ENGINE_TRACE } from '../../../src/shim/engine-trace.js';
+
+import { Socket } from 'node:net';
+import { EngineClient, EngineTimeoutError } from '../../../src/shim/engine-client.js';
+
+vi.mock('node:fs', async importOriginal => {
+  const fs = await importOriginal<typeof import('node:fs')>();
+  return { ...fs, writeSync: vi.fn(fs.writeSync) };
+});
 
 const dirs: string[] = [];
 function tempFile(name = 'shim-engine-trace-s1.ndjson'): string {
@@ -19,6 +27,9 @@ const records = (file: string): Array<Record<string, unknown>> =>
   readFileSync(file, 'utf8').trim().split('\n').map(line => JSON.parse(line) as Record<string, unknown>);
 
 afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.mocked(writeSync).mockReset();
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
@@ -96,17 +107,118 @@ describe('createEngineTrace', () => {
     expect(readFileSync(file).length).toBeLessThan(400 + 200);
   });
 
-  it('never throws into the message path when the file cannot be written, nor on an unserialisable payload', () => {
+  it('drops only a record that throws during serialization', () => {
+    const file = tempFile();
+    const trace = createEngineTrace(file);
+    const toJSON = vi.fn(() => { throw new Error('bad record'); });
+    expect(() => trace.wire('in', { toJSON })).not.toThrow();
+    expect(toJSON).toHaveBeenCalledOnce();
+    trace.note({ step: 'later' });
+    trace.close();
+    expect(records(file).map(r => r.payload)).toEqual([{ step: 'later' }]);
+  });
+
+  it('bounds output, nested strings and aggregate size before serialization', () => {
+    const file = tempFile();
+    const trace = createEngineTrace(file);
+    const huge = 'x'.repeat(1024 * 1024 + 1);
+    const late = vi.fn(() => 'too late');
+    trace.wire('in', { event: 'output', body: { output: huge } });
+    trace.wire('out', { arguments: { expression: huge } });
+    trace.wire('in', { values: Array(2000).fill(huge.slice(0, 1024)), get tail() { return late(); } });
+    trace.note({ step: 'later' });
+    trace.close();
+    expect(late).not.toHaveBeenCalled();
+    expect(records(file)).toMatchObject([
+      { truncated: true, length: huge.length },
+      { truncated: true, length: huge.length },
+      { truncated: true },
+      { payload: { step: 'later' } }
+    ]);
+    expect(readFileSync(file).length).toBeLessThan(1024);
+  });
+
+  it('counts an existing file toward the cap', () => {
+    const file = tempFile();
+    writeFileSync(file, JSON.stringify({ earlier: 'x'.repeat(180) }) + '\n');
+    const trace = createEngineTrace(file, { maxBytes: 250 });
+    trace.note({ step: 'next' });
+    trace.close();
+    expect(records(file)[1]).toMatchObject({ truncated: true });
+  });
+
+  it('finishes a short write even across a UTF-8 character', async () => {
+    const fs = await vi.importActual<typeof import('node:fs')>('node:fs');
+    const file = tempFile();
+    const trace = createEngineTrace(file);
+    vi.mocked(writeSync).mockImplementationOnce((fd, data) => {
+      const bytes = Buffer.from(data);
+      return fs.writeSync(fd, bytes.subarray(0, bytes.indexOf('\u20ac') + 1));
+    });
+    trace.note({ text: '\u20ac' });
+    trace.close();
+    expect(records(file)[0]).toMatchObject({ payload: { text: '\u20ac' } });
+  });
+
+  it('terminates a partial line on a stalled write and stops', async () => {
+    const fs = await vi.importActual<typeof import('node:fs')>('node:fs');
+    const file = tempFile();
+    const trace = createEngineTrace(file);
+    vi.mocked(writeSync).mockImplementationOnce((fd) => fs.writeSync(fd, '{')).mockReturnValueOnce(0);
+    trace.note({ step: 'start' });
+    trace.note({ step: 'later' });
+    trace.close();
+    expect(readFileSync(file, 'utf8')).toMatch(/\n$/);
+    expect(records(file)).toMatchObject([{ payload: { step: 'start' } }]);
+  });
+
+  it('never throws into the message path when the file cannot be written', () => {
     const dir = path.dirname(tempFile());
     // A directory, not a file: every open fails.
     const trace = createEngineTrace(dir);
-    const cyclic: Record<string, unknown> = { seq: 1 };
-    cyclic.self = cyclic;
     expect(() => {
       trace.wire('out', { seq: 1, type: 'request', command: 'next' });
-      trace.wire('in', cyclic);
       trace.note({ step: 'x' });
       trace.close();
     }).not.toThrow();
+  });
+});
+
+describe('engine request tracing', () => {
+  function client(enabled: boolean) {
+    vi.useFakeTimers();
+    const socket = new Socket();
+    vi.spyOn(socket, 'write').mockReturnValue(true);
+    const trace = { enabled, note: vi.fn(), wire: vi.fn(), close: vi.fn() };
+    const log = vi.fn();
+    const engine = new EngineClient(socket, { debug: log, info: log, warn: log, error: log },
+      { onClose: log, onMessage: log }, 100, trace);
+    return { engine, trace, socket };
+  }
+
+  it('starts the request budget after the outbound trace completes', async () => {
+    const { engine, trace } = client(true);
+    trace.wire.mockImplementation(() => vi.advanceTimersByTime(200));
+    const result = engine.request('stackTrace').catch(error => error);
+    vi.advanceTimersByTime(99);
+    expect(trace.note).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(await result).toBeInstanceOf(EngineTimeoutError);
+  });
+
+  it('skips timestamps, timeout notes and close snapshots when disabled', async () => {
+    const { engine, socket, trace } = client(false);
+    const snapshot = vi.spyOn(engine, 'pendingSnapshot');
+    const now = vi.spyOn(Date, 'now');
+    engine.forward({ type: 'request', seq: 1, command: 'launch' }, {});
+    const result = engine.request('next', {}, 1, { signal: new AbortController().signal, receive: vi.fn() }).catch(error => error);
+    vi.advanceTimersByTime(1);
+    socket.emit('close');
+    const stamps = now.mock.calls.length;
+    now.mockRestore();
+    expect(await result).toBeInstanceOf(EngineTimeoutError);
+    expect.soft(stamps).toBe(0);
+    expect.soft(snapshot).not.toHaveBeenCalled();
+    expect(trace.note).not.toHaveBeenCalled();
   });
 });

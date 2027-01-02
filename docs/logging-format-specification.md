@@ -209,7 +209,8 @@ Truncation is applied in targeted locations rather than as a generic deep traver
 2. **Request/Response objects**: Targeted sanitization via `sanitizePayloadForLogging`:
    - `adapterCommand.env` is replaced wholesale with a count summary (e.g., `<57 env vars redacted>`) — env values are never logged, since keyword redaction cannot anticipate every secret-bearing key name (issue #146)
    - `sanitizeEnvForLogging` (for any direct use) redacts values whose key matches a sensitive pattern (e.g., `api_key`, `secret`, `token`, `password`, `credential`, `auth`, `session_id`, `access_key`, `signing`, `private_key`) or contains a sensitive token after splitting on delimiters and camelCase boundaries (`pat`, `key`, `pwd`, `passwd`, `cred`, `bearer`, `oauth`, `jwt` — catches `GITHUB_PAT` without redacting `PATH`)
-   - Other request/response fields are not generically scrubbed; sanitization is intentionally targeted
+   - The `data` of a `readMemory` response and of a `writeMemory` request is replaced with its decoded byte count (`<N bytes>`); address, count and offset are kept
+   - Other request/response fields are not generically scrubbed; sanitization is intentionally targeted (values the debugger decodes from that memory, such as variable values, are recorded like any other value)
 
 3. **Proxy stderr in errors**: stderr lines are sanitized at capture (`sanitizeStderr` redacts lines with sensitive key names like `GITHUB_PAT=...` or well-known secret value shapes like `ghp_...`, `github_pat_...`, `sk-...`, `AKIA...`, JWTs, PEM headers), the capture buffer is bounded to 100 lines, and the "Proxy exited during initialization" error embeds at most the last 10 lines (max 2000 chars)
 

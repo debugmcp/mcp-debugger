@@ -190,7 +190,7 @@ export function createCobolShim(config: CobolShimArgv, deps: ShimDeps = {}): Cob
     engine?.close();
     client?.destroy();
     server.close();
-    trace.note({ shim: 'exit', code });
+    if (trace.enabled) trace.note({ shim: 'exit', code });
     trace.close();
     logger.info(`shim exit ${code}`);
     exit(code);
@@ -266,7 +266,7 @@ export function createCobolShim(config: CobolShimArgv, deps: ShimDeps = {}): Cob
   };
 
   const onClientClosed = (): void => {
-    trace.note({ shim: 'client-closed', shuttingDown });
+    if (trace.enabled) trace.note({ shim: 'client-closed', shuttingDown });
     router?.cancelPendingWork();
     logger.info('client disconnected');
     if (shuttingDown) {
