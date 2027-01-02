@@ -17,17 +17,15 @@ import {
   type AdapterPolicy,
   type Breakpoint,
   type DebugLanguage,
-  type IFileSystem,
   type ILogger
 } from '@debugmcp/shared';
 import type { ManagedSession } from '../session-store.js';
-import { targetNotVerifiedLocal } from '../run-facts.js';
+import { readForAnchors, type AnchorSourceDeps } from '../target-source.js';
 import { ErrorMessages } from '../../utils/error-messages.js';
 
 /** What re-resolution needs: the file's current text, somewhere to narrate, and optionally the policy. */
-export interface AnchorResolutionDeps {
+export interface AnchorResolutionDeps extends AnchorSourceDeps {
   logger: ILogger;
-  fileSystem: Pick<IFileSystem, 'readFile'>;
   selectPolicy?: (language: string | DebugLanguage) => AdapterPolicy;
 }
 
@@ -109,7 +107,7 @@ interface PendingAnchorMove {
  * Returns undefined when the session has no anchored breakpoints at all.
  */
 export async function reresolveAnchors(
-  session: Pick<ManagedSession, 'breakpoints'> & Partial<Pick<ManagedSession, 'language' | 'run'>>,
+  session: Pick<ManagedSession, 'breakpoints'> & Partial<Pick<ManagedSession, 'language' | 'run' | 'id'>>,
   ctx: AnchorResolutionDeps
 ): Promise<AnchorResolution | undefined> {
   const anchored = Array.from(session.breakpoints.values()).filter(
@@ -118,23 +116,6 @@ export async function reresolveAnchors(
   if (anchored.length === 0) {
     return undefined;
   }
-  const locality = session.run?.attachLocality;
-  if (targetNotVerifiedLocal(session.run?.attachMode === true, locality)) {
-    const reason = ErrorMessages.anchorNotReresolved(locality);
-    ctx.logger.info(`[SessionManager] Anchors not re-resolved against this host's files: ${reason}`);
-    return {
-      moved: [],
-      stale: anchored.map((bp) => ({
-        breakpointId: bp.id,
-        file: bp.file,
-        line: isOnePerLineEngine(session, ctx) ? askedLineOf(bp) : bp.line,
-        statement: bp.anchor.statement,
-        reason,
-        notReresolved: true as const
-      }))
-    };
-  }
-
   const onePerLine = isOnePerLineEngine(session, ctx);
   const moved: AnchorMove[] = [];
   const stale: AnchorStale[] = [];
@@ -152,7 +133,19 @@ export async function reresolveAnchors(
   for (const [file, bps] of byFile) {
     let lines: string[] | null = null;
     try {
-      const content = await ctx.fileSystem.readFile(file, 'utf8');
+      const source = readForAnchors(session, ctx, file);
+      if (source.withheld) {
+        const reason = ErrorMessages.anchorNotReresolved(source.locality);
+        ctx.logger.info(`[SessionManager] Anchors not re-resolved against this host's files: ${reason}`);
+        for (const bp of bps) {
+          stale.push({
+            breakpointId: bp.id, file, line: onePerLine ? askedLineOf(bp) : bp.line,
+            statement: bp.anchor.statement, reason, notReresolved: true
+          });
+        }
+        continue;
+      }
+      const content = await source.content;
       lines = content.split(/\r?\n/);
     } catch (error) {
       ctx.logger.warn(

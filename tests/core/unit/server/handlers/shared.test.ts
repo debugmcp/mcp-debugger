@@ -9,7 +9,6 @@ import {
   describeStaleBuild,
   formatNoDebugTargetError,
   hoistProgramEnd,
-  readLineContext,
   redactionSummary,
   variablePayloadExtras,
   successWarning
@@ -222,7 +221,7 @@ describe('readLineContext', () => {
     });
     ctx.lineReader = { getLineContext };
 
-    const context = await readLineContext(ctx, '/app/main.py', 1, 'breakpoint');
+    const context = (await ctx.targetSourceFor('s').lineContext('/app/main.py', 1, 'breakpoint')).context;
 
     expect(getLineContext).toHaveBeenCalledWith('/app/main.py', 1, { contextLines: 2 });
     expect(context).toEqual({ lineContent: 'x = 1', surrounding: [{ line: 1, content: 'x = 1' }] });
@@ -231,7 +230,7 @@ describe('readLineContext', () => {
   it('reports no context when the reader returns nothing', async () => {
     ctx.lineReader = { getLineContext: vi.fn().mockResolvedValue(null) };
 
-    expect(await readLineContext(ctx, '/app/main.py', 1, 'breakpoint')).toBeUndefined();
+    expect((await ctx.targetSourceFor('s').lineContext('/app/main.py', 1, 'breakpoint')).context).toBeUndefined();
     expect(ctx.logger.debug).not.toHaveBeenCalled();
   });
 
@@ -239,7 +238,7 @@ describe('readLineContext', () => {
     const failure = new Error('unreadable');
     ctx.lineReader = { getLineContext: vi.fn().mockRejectedValue(failure) };
 
-    expect(await readLineContext(ctx, '/app/main.py', 7, 'step result')).toBeUndefined();
+    expect((await ctx.targetSourceFor('s').lineContext('/app/main.py', 7, 'step result')).context).toBeUndefined();
     expect(ctx.logger.debug).toHaveBeenCalledWith(
       'Could not get line context for step result',
       { file: '/app/main.py', line: 7, error: failure }

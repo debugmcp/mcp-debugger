@@ -42,9 +42,8 @@ import {
 import { DebugProtocol } from '@vscode/debugprotocol';
 import path from 'path';
 import { SimpleFileChecker, createSimpleFileChecker, FileExistenceResult } from './utils/simple-file-checker.js';
-import { LineReader, createLineReader } from './utils/line-reader.js';
-import { BuildStalenessChecker, createBuildStalenessChecker } from './session/breakpoints/build-staleness.js';
-import { isForeignAttach, runFactsFor, wordedLocality } from './server/handlers/shared.js';
+import { TargetSourceProvider } from './session/target-source.js';
+import { runFactsFor } from './server/handlers/shared.js';
 import type { RunFacts } from './session/run-facts.js';
 import { isLanguageDisabled } from './utils/language-config.js';
 import { ValidationResultCache, resolveBackendVersion } from './utils/language-availability.js';
@@ -93,13 +92,18 @@ export class DebugMcpServer implements ToolContext {
   public readonly logger: ILogger;
   /** Detaches this server's logger from the shared file transport on stop() (issue #404). */
   private readonly disposeLogger?: () => void;
-  /** @internal ToolContext dependency; read live by the tool handlers. */
-  public readonly fileChecker: SimpleFileChecker;
-  /** @internal ToolContext dependency; read live by the tool handlers. */
-  public readonly lineReader: LineReader;
-  /** @internal ToolContext dependency; read live by the tool handlers. */
-  public readonly buildStaleness: BuildStalenessChecker;
-  /** @internal ToolContext dependency; read live by the tool handlers. */
+  /** Also validates the launch script before a run exists. */
+  private readonly fileChecker: SimpleFileChecker;
+  private readonly sourceProvider: TargetSourceProvider;
+
+  public targetSourceFor(sessionId: string) {
+    return this.sourceProvider.targetSourceFor(
+      () => runFactsFor(this, sessionId),
+      () => this.sessionManager.getSessionPolicy(sessionId),
+      this.fileChecker, this.logger
+    );
+  }
+
   public readonly environment: IEnvironment;
   /** The file system the resource handlers read proxy-log tails through. */
   public readonly fileSystem: IFileSystem;
@@ -480,35 +484,15 @@ export class DebugMcpServer implements ToolContext {
     // binary's build tree, say) still passes through, carrying the checker's
     // own reason when it has one (a relative path in host mode) so the refusal
     // never claims a file is absent that was never looked for.
-    // The run's facts (issue #1214): a child of an attach is debugging that
-    // attach's target too.
-    // The view that carries the claim of a call still changing the target
-    // (issue #1654), as every other locality reader reads it.
-    const run = runFactsFor(this, sessionId);
-    // A direct start_debugging attach whose target a command list chose, or a
-    // run whose target may be changing, is read here as the attach it is
-    // (issue #1654); any other is a launch.
-    if (run?.attached || (run && isForeignAttach(run))) {
-      const local = !isForeignAttach(run);
-      let detail: string | undefined;
-      if (local) {
-        const fileCheck = await this.fileChecker.checkExists(file);
-        detail = fileCheck.errorMessage;
-        if (fileCheck.exists) {
-          this.logger.info(`[DebugMcpServer.resolveBreakpointFile] Local attach: ${file} -> ${fileCheck.effectivePath} (the host file is the debuggee's source)`);
-          return { path: fileCheck.effectivePath, contentAddressable: true };
-        }
-      }
-      this.logger.info(
-        `[DebugMcpServer.resolveBreakpointFile] ${local ? 'Local attach, file not usable on this host' : 'Attach session'}: skipping host file check for ${file}`
-      );
+    const { check: fileCheck, attached, locality } = await this.targetSourceFor(sessionId).breakpointFile(file);
+    if (!fileCheck || (attached && !fileCheck.exists)) {
+      this.logger.info(`[DebugMcpServer.resolveBreakpointFile] Host file unavailable for ${file}`);
       return {
         path: file, contentAddressable: false, nonAddressableReason: 'attach',
-        locality: wordedLocality(run), ...(detail ? { detail } : {})
+        locality, ...(fileCheck?.errorMessage ? { detail: fileCheck.errorMessage } : {})
       };
     }
 
-    const fileCheck = await this.fileChecker.checkExists(file);
     if (options?.requireExists && !fileCheck.exists) {
       throw this.fileNotFoundError('Breakpoint file', file, fileCheck);
     }
@@ -571,7 +555,7 @@ export class DebugMcpServer implements ToolContext {
       throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'Missing required parameters: provide line or statement');
     }
 
-    const resolved = await this.resolveBreakpointFile(req.sessionId, req.file, { requireExists: true });
+    let resolved = await this.resolveBreakpointFile(req.sessionId, req.file, { requireExists: true });
     const mode = getBpAddressingMode(this.environment);
 
     const contentUncheckableSource = () => {
@@ -581,16 +565,21 @@ export class DebugMcpServer implements ToolContext {
       return { reason: 'non-file-identifier' as const, file: req.file };
     };
 
-    const readCheckedFileLines = async (): Promise<string[]> => {
-      const lines = await this.lineReader.getFileLines(resolved.path);
-      if (!lines) {
+    // A target change may have begun during the existence check.
+    let lines: string[] | undefined;
+    if (resolved.contentAddressable && (req.statement !== undefined || req.expectedContent !== undefined)) {
+      const read = await this.targetSourceFor(req.sessionId).linesForAddressing(resolved.path);
+      if (read === undefined) {
+        resolved = { path: req.file, contentAddressable: false, nonAddressableReason: 'attach', locality: 'unknown' };
+      } else if (read === null) {
         throw new ProtocolError(
           ProtocolErrorCode.InvalidParams,
           `Breakpoint not set: could not read ${resolved.path} to verify content (binary, too large, or unreadable). Use plain line addressing to skip verification.`
         );
+      } else {
+        lines = read;
       }
-      return lines;
-    };
+    }
 
     let line: number;
     let anchor: { statement: string; nearLine?: number } | undefined;
@@ -601,7 +590,7 @@ export class DebugMcpServer implements ToolContext {
     let addressingWarning: string | undefined;
     let skippedExpectedContent = false;
     if (req.statement !== undefined) {
-      if (!resolved.contentAddressable) {
+      if (!lines) {
         // Two distinct causes, two honest reasons (issues #497, #903), and no
         // line to fall back on: refused as a state-dependent tool failure
         // naming file and line (issue #1326).
@@ -613,7 +602,6 @@ export class DebugMcpServer implements ToolContext {
           })
         );
       }
-      const lines = await readCheckedFileLines();
       const resolution = resolveStatement(lines, req.statement, resolved.path, req.nearLine);
       if (!resolution.ok) {
         throw new ProtocolError(ProtocolErrorCode.InvalidParams, resolution.message);
@@ -631,10 +619,9 @@ export class DebugMcpServer implements ToolContext {
     } else {
       line = req.line!;
       if (req.expectedContent !== undefined) {
-        if (!resolved.contentAddressable) {
+        if (!lines) {
           skippedExpectedContent = true;
         } else {
-          const lines = await readCheckedFileLines();
           const check = assertLineContent(lines, line, req.expectedContent, resolved.path, {
             statementHint: supportsStatementAnchors(mode)
           });
@@ -856,17 +843,7 @@ export class DebugMcpServer implements ToolContext {
       this.logger
     );
 
-    // Create line reader
-    this.lineReader = createLineReader(
-      dependencies.fileSystem,
-      this.logger
-    );
-
-    // The stale-build check behind the breakpoint echo and the stop notes (issue #938)
-    this.buildStaleness = createBuildStalenessChecker(
-      dependencies.fileSystem,
-      this.logger
-    );
+    this.sourceProvider = new TargetSourceProvider(dependencies.fileSystem, this.logger);
 
     this.fileSystem = dependencies.fileSystem;
     this.version = getVersion();

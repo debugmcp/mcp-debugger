@@ -16,7 +16,7 @@ import {
 import type { FunctionBreakpointRemoval } from '../../session/session-manager-operations.js';
 import type { ToolContext, ToolHandler } from '../tool-context.js';
 import { requireSessionId, type WithSessionId } from '../tool-validation.js';
-import { debuggerOffWhyFor, describeStaleBuild, isForeignAttach, readLineContext, runFactsFor, wordedLocality } from './shared.js';
+import { debuggerOffWhyFor, describeStaleBuild, runFactsFor } from './shared.js';
 import {
   endedWithoutProgramTarget,
   NO_PROGRAM_TARGET_CONNECTED_MESSAGE,
@@ -220,14 +220,12 @@ async function setLineBreakpointBranch(ctx: ToolContext, args: WithSessionId): P
     // a local attach whose file is absent or unusable here): quoting host file
     // text would either read the wrong file or contradict the warning.
     const run = runFactsFor(ctx, args.sessionId);
-    const hostFileIsForeign = run !== undefined && isForeignAttach(run);
-    const skipLineContext = hostFileIsForeign || contentAddressable === false;
     // The build behind the echo (issue #938): when the adapter binds this
     // file through a compiled one that is older than it, the content and the
     // line are the newer source's, not the running code's. Say so. Both are
     // independent reads of the same file, overlapped.
-    const [context, staleBuild] = await Promise.all([
-      skipLineContext ? undefined : readLineContext(ctx, breakpoint.file, breakpoint.line, 'breakpoint'),
+    const [{ context, note }, staleBuild] = await Promise.all([
+      ctx.targetSourceFor(args.sessionId).breakpointEcho(breakpoint.file, breakpoint.line, contentAddressable !== false),
       describeStaleBuild(ctx, args.sessionId, breakpoint.file, 'breakpoint')
     ]);
 
@@ -286,14 +284,7 @@ async function setLineBreakpointBranch(ctx: ToolContext, args: WithSessionId): P
       warning: warnings.length > 0 ? warnings.join('; ') : undefined,
       // Include context if available
       context: context || undefined,
-      ...(hostFileIsForeign
-        ? {
-            note:
-              run && wordedLocality(run) === 'remote'
-                ? 'content and context omitted: the target of this attach is not on the mcp-debugger host, so the host file is not the debuggee\'s source'
-                : 'content and context omitted: the target host of this attach is not known, so the host file may not be the debuggee\'s source'
-          }
-        : {})
+      note
     });
     const contentEntry = Array.isArray(result.content) ? result.content[0] : undefined;
     const textContent = contentEntry && typeof (contentEntry as { text?: unknown }).text === 'string'
