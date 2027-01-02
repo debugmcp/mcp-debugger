@@ -1107,7 +1107,7 @@ export class DebugLauncher {
     // Content anchors re-resolve BEFORE the relaunch snapshots
     // initialBreakpoints, so breakpoints survive the edit that was the
     // point of the session (issue #271).
-    const anchorResolution = await reresolveAnchors(session, this.ctx);
+    const anchorResolution = await reresolveAnchors(session, this.ctx, 'owner');
 
     if (nativeRestart) {
       return this.hotRestart(session, anchorResolution);

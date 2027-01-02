@@ -18,9 +18,9 @@ import path from 'node:path';
 import {
   clipUtf16,
   LLDB_THREAD_PLACEHOLDERS,
+  readThreadList,
   normalizeLldbBreakpoint,
   parseCobolBreakpointCondition,
-  readThreadList,
   WITHHELD_BREAKPOINT_PREFIX
 } from '@debugmcp/shared';
 import type { DebugProtocol } from '@vscode/debugprotocol';
@@ -189,42 +189,13 @@ function onStepThread(body: StoppedBody, loop: StepLoop): boolean {
 
 /** How deep the shim looks for the nearest COBOL frame above a libcob/C frame. */
 const WALK_UP_STACK_LEVELS = 64;
-/** How many other threads a re-anchor unwinds looking for the COBOL program. */
-const RETARGET_MAX_THREADS = 8;
+const MAX_SIBLING_STACKS = 8;
 const LOGPOINT_PAUSE_DESCRIPTION = 'Paused (on a logpoint line)';
-
-/** Stop descriptions a debugger-initiated stop carries: the break an attach or a pause injects (Windows), the signal a pause sends (POSIX). */
-const NEUTRAL_STOP_DESCRIPTION = /0x80000003|breakpoint|SIGSTOP|SIGTRAP|SIGINT|EXC_BREAKPOINT/i;
 
 /** What the shim knows about why a stop happened, beyond the event's own body. */
 interface StopContext {
-  /** The first stop after an `attach`: the handshake's, not the program's. */
-  attachHandshake: boolean;
   /** A client `pause` was forwarded and this is the stop that answers it. */
   pausePending: boolean;
-}
-
-/**
- * True for a stop the debugger caused, not the program (see retargetToCobolThread). An
- * `exception` stop counts only when the shim knows a debugger stop was due — the attach
- * handshake, or a pause it forwarded (the gate the shared LLDB policy applies too): a
- * genuine __debugbreak()/int3/SIGTRAP in a CALLed C routine or a helper thread with
- * no pause in flight stays where it happened.
- */
-function isProgramNeutralStop(body: StoppedBody, context: StopContext): boolean {
-  if ((body.hitBreakpointIds ?? []).length > 0) {
-    return false;
-  }
-  switch (body.reason) {
-    case 'pause':
-      // Not 'entry': a launch's entry stop precedes the program (no COBOL frame anywhere
-      // yet), so the walk would only cost a threads request and a stack per thread.
-      return true;
-    case 'exception':
-      return (context.attachHandshake || context.pausePending) && NEUTRAL_STOP_DESCRIPTION.test(`${body.description ?? ''} ${body.text ?? ''}`);
-    default:
-      return false;
-  }
 }
 
 export class Router {
@@ -468,9 +439,6 @@ export class Router {
     this.state.mode = request.command === 'attach' ? 'attach' : 'launch';
     const args = request.arguments as Record<string, unknown> | undefined;
     this.state.breakpoints.nativeExpressions = args?.expressions === 'native';
-    // CodeLLDB stops the target after an attach only with stopOnEntry (it resumes otherwise),
-    // so only then is the session's first stop the handshake's rather than the program's.
-    this.state.attachStopExpected = request.command === 'attach' && args?.stopOnEntry !== false;
     let options: Partial<CobolShimSessionOptions> | undefined;
     if (args && typeof args === 'object') {
       const block = args[COBOL_PRIVATE_KEY];
@@ -802,8 +770,36 @@ export class Router {
     if (cached || this.state.lastThreadId === undefined) {
       return cached;
     }
-    await this.fetchStack(this.state.lastThreadId, WALK_UP_STACK_LEVELS);
-    return this.state.frame(frameId);
+    const threadId = this.state.lastThreadId;
+    const generation = this.state.generation;
+    await this.fetchStack(threadId, WALK_UP_STACK_LEVELS);
+    if (generation !== this.state.generation) return;
+    if (!this.state.frame(frameId)) {
+      // An explicit id must match exactly, even when another thread owns it.
+      await this.readSiblingStacks(threadId);
+    }
+    return generation === this.state.generation ? this.state.frame(frameId) : undefined;
+  }
+
+  /** A mirror client may ask for data before listing stacks. Never change the reported stop or selected thread. */
+  private readSiblingStacks(threadId: number): Promise<number[]> {
+    const generation = this.state.generation;
+    // Cache failures too. Repeated lookups at this stop must not pay another timeout.
+    return this.state.memoise('sibling-stacks:' + threadId, async () => {
+      try {
+        const response = await this.engine.request('threads', {});
+        if (!response.success || this.inactive || generation !== this.state.generation) return [];
+        const listed = (response.body as DebugProtocol.ThreadsResponse['body'] | undefined)?.threads ?? [];
+        // Keep engine order within the eight-sibling budget. CodeLLDB usually lists the program thread first.
+        const ids = (readThreadList(listed, LLDB_THREAD_PLACEHOLDERS)?.threads ?? listed)
+          .map(thread => thread.id).filter(id => id !== threadId).slice(0, MAX_SIBLING_STACKS);
+        await Promise.all(ids.filter(id => !this.state.deepFetched.has(id)).map(id => this.fetchStack(id, WALK_UP_STACK_LEVELS)));
+        return ids;
+      } catch (error) {
+        this.logger.warn('Could not read sibling stacks for COBOL data', error);
+        return [];
+      }
+    });
   }
 
   /** Internal `stackTrace`, annotated and cached; the raw frames are returned for callers that need the engine's view. */
@@ -948,6 +944,7 @@ export class Router {
       // No manifest: no frame can be COBOL, so there is nothing to walk up to.
       return undefined;
     }
+    const generation = this.state.generation;
     let frame: CachedFrame | undefined;
     if (frameId !== undefined) {
       frame = await this.ensureFrame(frameId);
@@ -957,10 +954,6 @@ export class Router {
       if (frame.isCobol) {
         return { frame, note: '' };
       }
-    } else if (this.state.lastThreadId === undefined) {
-      return undefined;
-    } else if (this.state.framesOfThread(this.state.lastThreadId).length === 0) {
-      await this.fetchStack(this.state.lastThreadId, WALK_UP_STACK_LEVELS);
     }
     const threadId = frame?.threadId ?? this.state.lastThreadId;
     if (threadId === undefined) {
@@ -975,7 +968,16 @@ export class Router {
       // one frame): the COBOL frame it is inside of is further down. Fetch deeper once per
       // thread and generation; a stack that has none stays known to have none.
       await this.fetchStack(threadId, WALK_UP_STACK_LEVELS);
+      if (generation !== this.state.generation) return;
       nearest = nearestCobol();
+    }
+    if (!nearest && frameId === undefined && generation === this.state.generation) {
+      const ids = await this.readSiblingStacks(threadId);
+      if (generation !== this.state.generation) return;
+      for (const id of ids) {
+        const sibling = this.state.framesOfThread(id).find(candidate => candidate.isCobol);
+        if (sibling) return { frame: sibling, note: ` (evaluated in ${sibling.label} on thread ${id})` };
+      }
     }
     if (!nearest) {
       return undefined;
@@ -1442,8 +1444,7 @@ export class Router {
   /** Present a stop once, even on handler failure. Never fall back to engine-private ids. */
   private async presentStop(
     event: DebugProtocol.Event,
-    { loop, active, failed, returnHit, context }: {
-      context?: StopContext;
+    { loop, active, failed, returnHit }: {
       loop?: StepLoop;
       active?: Map<number, SentEntry>;
       failed?: boolean;
@@ -1478,11 +1479,6 @@ export class Router {
       await this.finishEntryStop(body, entryHit);
     } catch (error) {
       this.logger.warn('entry stop cleanup failed', error);
-    }
-    try {
-      if (context) await this.retargetToCobolThread(body, context);
-    } catch (error) {
-      this.logger.warn('stop retarget failed', error);
     }
     return this.inactive ? null : event;
   }
@@ -1703,12 +1699,12 @@ export class Router {
         const { event, output, context } = signal;
         const body = event.body as StoppedBody;
         const surface = async (): Promise<void> => {
-          if (await this.presentStop(event, { loop, active, context })) decision = 'surface';
+          if (await this.presentStop(event, { loop, active })) decision = 'surface';
         };
         active.clear();
         const target = await signal.returnCheck;
         if (target) {
-          decision = await this.presentStop(event, { loop, context, returnHit: { paused: context.pausePending, target } }) ? 'surface' : 'consume';
+          decision = await this.presentStop(event, { loop, returnHit: { paused: context.pausePending, target } }) ? 'surface' : 'consume';
           return;
         }
         const before = body.hitBreakpointIds ?? [];
@@ -1887,7 +1883,7 @@ export class Router {
         }
       } catch (error) {
         // The engine is stopped. Keep that stop visible if the walk cannot proceed.
-        if (await this.presentStop(signal.event, { loop, active, context: signal.context, failed: true })) decision = 'surface';
+        if (await this.presentStop(signal.event, { loop, active, failed: true })) decision = 'surface';
         throw error;
       } finally {
         const body = signal.event.body as StoppedBody | undefined;
@@ -1970,7 +1966,6 @@ export class Router {
       this.state.lastThreadId = body.threadId;
     }
     const context: StopContext = {
-      attachHandshake: this.state.mode === 'attach' && this.state.attachStopExpected && this.state.stopsSeen === 0,
       pausePending: this.state.pausePending
     };
     const threadId = body.threadId ?? this.stepLoop?.threadId ?? this.state.lastThreadId;
@@ -1983,7 +1978,6 @@ export class Router {
     }
     const match = body.reason === 'breakpoint' ? this.returnStop.uncertainHit(ids, async () =>
       threadId === undefined ? undefined : (await this.fetchStack(threadId, 1))?.[0]?.instructionPointerReference) : undefined;
-    this.state.stopsSeen += 1;
     this.state.pausePending = false;
     try {
       await this.relabelRuntimeError(body);
@@ -2004,7 +1998,7 @@ export class Router {
       const active = new Map<number, SentEntry>();
       if (!target) await this.filterConditions(body, active);
       return this.presentStop(event, {
-        loop: interrupted, active, context, returnHit: target && { paused: context.pausePending, target }
+        loop: interrupted, active, returnHit: target && { paused: context.pausePending, target }
       });
     }
     if (this.stepLoop) {
@@ -2016,68 +2010,12 @@ export class Router {
     }
     const active = new Map<number, SentEntry>();
     const target = await returnCheck;
-    if (target) return this.presentStop(event, { context, returnHit: { paused: context.pausePending, target } });
+    if (target) return this.presentStop(event, { returnHit: { paused: context.pausePending, target } });
     if (this.inactive) return null;
     if (await this.logAndResume(output, body, context, active)) {
       return null;
     }
-    return this.presentStop(event, { active, context });
-  }
-
-  /**
-   * A stop the program did not cause on the reported thread — on Windows an attach is
-   * reported on the break thread the OS injects (exception 0x80000003), a pause can land on
-   * a runtime worker thread — is re-anchored on the first thread that is inside a COBOL
-   * program, so the first stackTrace/scopes/evaluate a client asks for show the program
-   * rather than a thread-pool stack. Breakpoint, step, entry and runtime-error stops are
-   * on the right thread by construction and are left alone, as is any real fault. The
-   * original thread and reason stay in the description.
-   */
-  private async retargetToCobolThread(body: StoppedBody, context: StopContext): Promise<void> {
-    if (body.threadId === undefined || this.state.registry.programCount === 0 || !isProgramNeutralStop(body, context)) {
-      return;
-    }
-    if (this.state.lastRuntimeError?.gen === this.state.generation) {
-      return;
-    }
-    // The stop event's slot is held while this runs, so the walk is bounded: one stack
-    // for the reported thread, then the other threads' stacks in parallel (at most
-    // RETARGET_MAX_THREADS), and a stop or continue landing meanwhile abandons it — the
-    // frames it would decide on are the previous generation's.
-    const generation = this.state.generation;
-    const hasCobolFrame = (threadId: number): boolean => this.state.framesOfThread(threadId).some((f) => f.isCobol);
-    await this.fetchStack(body.threadId, WALK_UP_STACK_LEVELS);
-    if (this.inactive || this.state.generation !== generation || hasCobolFrame(body.threadId)) {
-      return;
-    }
-    const response = await this.engine.request('threads', {});
-    if (this.inactive || this.state.generation !== generation) {
-      return;
-    }
-    // The shim's own read of the engine's list takes the same reading the
-    // server's funnel gives every answer it forwards (issue #1643): CodeLLDB's
-    // running dummy is not a thread to unwind or to show the stop on.
-    const listed = (response.body as DebugProtocol.ThreadsResponse['body'] | undefined)?.threads ?? [];
-    const others = (readThreadList(listed, LLDB_THREAD_PLACEHOLDERS)?.threads ?? listed)
-      .filter((thread) => thread.id !== body.threadId)
-      .slice(0, RETARGET_MAX_THREADS);
-    await Promise.all(others.map((thread) => this.fetchStack(thread.id, WALK_UP_STACK_LEVELS)));
-    if (this.inactive || this.state.generation !== generation) {
-      return;
-    }
-    const target = others.find((thread) => hasCobolFrame(thread.id));
-    if (!target) {
-      return;
-    }
-    const reported = body.threadId;
-    this.logger.info(`stop (${body.reason}) reported on thread ${reported}, which has no COBOL frame; shown on thread ${target.id}`);
-    // A debugger-initiated stop, shown where the program is: `pause`, so no client asks
-    // for exceptionInfo about a thread that has no exception.
-    const original = body.description ?? body.reason ?? 'stopped';
-    body.reason = 'pause';
-    body.description = `${context.attachHandshake ? 'Attached' : 'Paused'} (reported on thread ${reported} as "${original}"; shown on thread ${target.id}, inside the COBOL program)`;
-    body.threadId = target.id;
-    this.state.lastThreadId = target.id;
+    return this.presentStop(event, { active });
   }
 
   /**

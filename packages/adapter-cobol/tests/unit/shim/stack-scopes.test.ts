@@ -9,7 +9,7 @@ import path from 'node:path';
 import type { DebugProtocol } from '@vscode/debugprotocol';
 import { engineError, installMemory, type FakeEngine } from './fake-engine.js';
 import { callsManifest, callsMemory, helloManifest, helloMemory } from './fixtures.js';
-import { bringUp, frame, startShim, stopWithFrames, tick, type Harness } from './harness.js';
+import { bringUp, frame, startShim, stopWithFrames, waitFor, type Harness } from './harness.js';
 import { SessionState } from '../../../src/shim/session-state.js';
 import { NOOP_LOGGER } from '../../../src/shim/logger.js';
 import { annotateStackFrames, readRuntimeStatements } from '../../../src/shim/handlers/stack-trace.js';
@@ -459,7 +459,7 @@ for name, table in [(0, 0), (1, 1), (1, 0)]:
     h = await startShim({ manifests: [helloManifest(ROOT)] });
     await bringUp(h);
     const frames = await stopWithFrames(h, [frame(1, 'HELLO_', HELLO_C, 133), frame(2, 'main', HELLO_C, 250)]);
-    expect(frames[0].name).toBe('HELLO: 0000-MAIN [hello.c:133]');
+    expect(frames[0].name).toBe('HELLO: 0000-MAIN');
     expect(frames[0].line).toBe(32);
     expect(frames[0].source?.path).toBe(path.normalize(HELLO_COB));
     expect(frames[0].source?.name).toBe('hello.cob');
@@ -613,7 +613,7 @@ for name, table in [(0, 0), (1, 1), (1, 0)]:
     expect(h.engine.received('stackTrace')).toHaveLength(before);
   });
 
-  it('re-anchors an attach/pause stop reported on a thread outside COBOL onto the thread inside the program', async () => {
+  it('forwards the original attach stop without scanning threads or stacks', async () => {
     h = await startShim({ manifests: [helloManifest(ROOT)] });
     await h.client.request('initialize', { clientID: 'test', adapterID: 'lldb' });
     await h.client.request('attach', { pid: 4242, __cobol: { manifestDirs: [h.manifestDir] } });
@@ -630,40 +630,162 @@ for name, table in [(0, 0), (1, 1), (1, 0)]:
     h.engine.emit('stopped', { reason: 'exception', description: 'Exception 0x80000003 encountered at address 0x7ffb59163ab0', threadId: 7, allThreadsStopped: true });
     const stopped = await h.client.nextEvent('stopped');
 
-    // Shown as the pause it is (no exceptionInfo will be asked about a thread without one).
-    expect(stopped.body).toMatchObject({ reason: 'pause', threadId: 1, allThreadsStopped: true });
-    expect(stopped.body.description).toBe('Attached (reported on thread 7 as "Exception 0x80000003 encountered at address 0x7ffb59163ab0"; shown on thread 1, inside the COBOL program)');
-    expect(h.engine.received('threads')).toHaveLength(1);
-    // The client's first stackTrace on the reported thread is the COBOL one, and scopes walk up within it.
+    expect(stopped.body).toEqual({
+      reason: 'exception', description: 'Exception 0x80000003 encountered at address 0x7ffb59163ab0',
+      threadId: 7, allThreadsStopped: true
+    });
+    expect(h.engine.received('threads')).toHaveLength(0);
+    expect(h.engine.received('stackTrace')).toHaveLength(0);
+    // A client can inspect the program thread explicitly.
     const frames = (await h.client.request('stackTrace', { threadId: 1, startFrame: 0, levels: 20 })).body.stackFrames as DebugProtocol.StackFrame[];
     expect(frames.map((f) => f.name)).toEqual(['NtDelayExecution', 'cob_sys_sleep', 'HELLO: 1000-INIT', 'main']);
     expect(scopesOf(await h.client.request('scopes', { frameId: 11 })).map((s) => s.name)).toEqual(['WORKING-STORAGE of HELLO (1000-INIT, 2 frames up)']);
   });
 
-  it("reads the engine's own thread list through the shared placeholder reading: CodeLLDB's dummy {0, \"\"} is never unwound (issue #1643)", async () => {
-    h = await startShim({ manifests: [helloManifest(ROOT)] });
-    await h.client.request('initialize', { clientID: 'test', adapterID: 'lldb' });
-    await h.client.request('attach', { pid: 4242, __cobol: { manifestDirs: [h.manifestDir] } });
-    const stacks: Record<number, DebugProtocol.StackFrame[]> = {
-      7: [frame(71, 'NtWaitForWorkViaWorkerFactory', undefined, 0)],
-      1: [frame(11, 'NtDelayExecution', undefined, 0), frame(12, 'cob_sys_sleep', undefined, 0), frame(13, 'HELLO_', HELLO_COB, 40), frame(14, 'main', HELLO_C, 250)]
-    };
-    // The dummy listed first, beside the real threads: an answer no engine documents, but one the
-    // shared reading removes wherever it stands.
-    h.engine.on('threads', () => ({ threads: [{ id: 0, name: '' }, { id: 7, name: 'thread #3' }, { id: 1, name: 'main' }] }));
-    h.engine.on('stackTrace', (args: DebugProtocol.StackTraceArguments) => {
-      const frames = stacks[args.threadId] ?? [];
-      return { stackFrames: frames.slice(args.startFrame ?? 0, (args.startFrame ?? 0) + (args.levels || frames.length)), totalFrames: frames.length };
-    });
-    h.engine.emit('stopped', { reason: 'exception', description: 'Exception 0x80000003 encountered at address 0x1', threadId: 7, allThreadsStopped: true });
-    const stopped = await h.client.nextEvent('stopped');
-
-    expect(stopped.body).toMatchObject({ reason: 'pause', threadId: 1 });
-    const unwound = h.engine.received('stackTrace').map((r) => (r.arguments as DebugProtocol.StackTraceArguments).threadId);
-    expect(unwound).not.toContain(0);
+  it.each(['evaluate', 'scopes'])('finds COBOL data on demand after a worker stop for %s', async first => {
+    h = await startShim({ manifests: [helloManifest(ROOT)], engineSetup: engine => installMemory(engine, helloMemory()) });
+    await bringUp(h);
+    const { engine, client } = h;
+    engine.on('threads', () => ({ threads: [{ id: 0, name: '' }, { id: 7, name: 'worker' }, { id: 1, name: 'main' }] }));
+    engine.on('stackTrace', ({ threadId }) => ({
+      stackFrames: [threadId === 1 ? frame(13, 'HELLO_', HELLO_COB, 40) : frame(71, 'worker', undefined, 0)], totalFrames: 1
+    }));
+    engine.emit('stopped', { reason: 'pause', threadId: 7 });
+    await client.nextEvent('stopped');
+    expect(engine.received('threads')).toHaveLength(0);
+    const scopes = async () => expect(scopesOf(await client.request('scopes', { frameId: 13 }))[0].name).toBe('WORKING-STORAGE');
+    const evaluate = async () => expect((await client.request('evaluate', { expression: 'WS-COUNT' })).body?.result)
+      .toBe('3 (evaluated in HELLO: 1000-INIT on thread 1)');
+    if (first === 'scopes') await scopes();
+    await evaluate();
+    if (first === 'evaluate') await scopes();
+    expect(engine.received('threads')).toHaveLength(1);
+    expect(engine.received('stackTrace').map(r => r.arguments.threadId)).toEqual([7, 1]);
+    // A named worker frame must never borrow another thread's data.
+    engine.on('scopes', () => ({ scopes: [] }));
+    const names = scopesOf(await client.request('scopes', { frameId: 71 })).map(scope => scope.name);
+    expect(names.some(name => name.startsWith('WORKING-STORAGE'))).toBe(false);
+    expect(await client.request('evaluate', { expression: 'WS-COUNT', frameId: 71 }))
+      .toMatchObject({ success: false, message: expect.stringContaining('no COBOL frame') });
   });
 
-  it('re-anchors the stop that answers a forwarded pause, but not a later trap the program raised itself', async () => {
+  describe('sibling lookup', () => {
+    const program = (id: number) => frame(id, 'HELLO_', HELLO_COB, 40);
+    const worker = (id: number) => frame(id, 'worker', undefined, 0);
+    const stack = (top: DebugProtocol.StackFrame) => ({ stackFrames: [top], totalFrames: 1 });
+    const threads = (...ids: number[]) => ({ threads: ids.map(id => ({ id, name: 'thread ' + id })) });
+
+    async function startLookup(timeout = 3000) {
+      h = await startShim({
+        manifests: [helloManifest(ROOT)], timing: { engineRequestTimeoutMs: timeout },
+        engineSetup: engine => installMemory(engine, helloMemory())
+      });
+      await bringUp(h);
+      const { client, engine } = h;
+      engine.on('threads', () => threads(7, 1));
+      engine.on('stackTrace', ({ threadId }) => stack(threadId === 7 ? worker(71) : program(threadId * 10 + 3)));
+      engine.on('scopes', () => ({ scopes: [] }));
+      const stop = () => engine.emit('stopped', { reason: 'pause', threadId: 7 });
+      stop();
+      await client.nextEvent('stopped');
+      const evaluate = () => client.request('evaluate', { expression: 'WS-COUNT' });
+      const reads = () => engine.received('stackTrace').map(r => r.arguments.threadId);
+      return { client, engine, evaluate, reads, stop };
+    }
+
+    it('reads a changed thread list at the next stop', async () => {
+      const { client, engine, evaluate, stop, reads } = await startLookup();
+      expect((await evaluate()).body.result).toContain('on thread 1)');
+      engine.emit('continued', { threadId: 7 });
+      engine.on('threads', () => threads(7, 2));
+      stop();
+      await client.nextEvent('stopped');
+      expect((await evaluate()).body.result).toContain('on thread 2)');
+      expect(reads()).toEqual([7, 1, 7, 2]);
+    });
+
+    it('limits reads to the first eight siblings in engine order', async () => {
+      const { engine, evaluate, reads } = await startLookup();
+      engine.on('threads', () => threads(7, 12, 11, 10, 9, 8, 6, 5, 4, 3, 2, 1));
+      expect((await evaluate()).body.result).toContain('on thread 12)');
+      expect(reads()).toEqual([7, 12, 11, 10, 9, 8, 6, 5, 4]);
+    });
+
+    it('prefers the current COBOL stack without asking for siblings', async () => {
+      const { engine, evaluate, reads } = await startLookup();
+      engine.on('stackTrace', ({ threadId }) => stack(program(threadId * 10 + 3)));
+      expect((await evaluate()).body.result).toBe('3 (evaluated in HELLO: 1000-INIT, 0 frames up)');
+      expect(engine.received('threads')).toHaveLength(0);
+      expect(reads()).toEqual([7]);
+    });
+
+    it('reuses a fully cached sibling stack', async () => {
+      const { client, evaluate, reads } = await startLookup();
+      await client.request('stackTrace', { threadId: 1 });
+      await client.request('stackTrace', { threadId: 7 });
+      expect((await evaluate()).body.result).toContain('on thread 1)');
+      expect(reads()).toEqual([1, 7]);
+    });
+
+    it.each(['threads error', 'threads timeout', 'stack error', 'stack timeout'])('contains and remembers a %s until the next stop', async failure => {
+      const { client, engine, evaluate, reads, stop } = await startLookup(300);
+      const fail = () => failure.endsWith('timeout') ? new Promise(() => {}) : engineError('unavailable');
+      const list = failure.startsWith('threads');
+      if (list) engine.on('threads', fail);
+      else engine.on('stackTrace', ({ threadId }) => threadId === 7 ? stack(worker(71)) : fail());
+      for (let i = 0; i < 2; i++) {
+        expect(await evaluate()).toMatchObject({ success: false, message: expect.stringContaining('no COBOL frame') });
+      }
+      expect(engine.received('threads')).toHaveLength(1);
+      expect(reads()).toEqual(list ? [7] : [7, 1]);
+      engine.on('threads', () => threads(7, 1));
+      engine.on('stackTrace', ({ threadId }) => stack(threadId === 7 ? worker(71) : program(13)));
+      stop();
+      await client.nextEvent('stopped');
+      expect((await evaluate()).body.result).toContain('on thread 1)');
+    });
+
+    it.each(['thread list', 'explicit current stack', 'explicit sibling', 'frameless sibling', 'frameless current stack'])(
+      'discards a stale %s read across resume and frame ID reuse', async phase => {
+        const { client, engine, reads } = await startLookup();
+        const list = phase === 'thread list';
+        const current = phase.endsWith('current stack');
+        const explicit = phase.startsWith('explicit');
+        let release!: () => void;
+        const gate = new Promise<void>(resolve => { release = resolve; });
+        let entered!: () => void;
+        const pending = new Promise<void>(resolve => { entered = resolve; });
+        const hold = async () => { entered(); await gate; };
+        if (list) engine.on('threads', async () => { await hold(); return threads(7, 1); });
+        engine.on('stackTrace', async ({ threadId }) => {
+          if (!list && threadId === (current ? 7 : 1)) await hold();
+          return stack(threadId === 7 ? worker(71) : program(13));
+        });
+        const old = explicit ? client.request('scopes', { frameId: 13 }) : client.request('evaluate', { expression: 'WS-COUNT' });
+        await pending;
+        engine.emit('continued', { threadId: 7 });
+        const freshThread = current ? 7 : 1;
+        engine.emit('stopped', { reason: 'pause', threadId: freshThread });
+        // Stop delivery is ordered behind the pending reply. Wait for the new
+        // generation, then use its PERFORM depth read as a cache barrier.
+        await waitFor(() => h!.logs.filter(line => line.includes('(stopped)')).length === 2);
+        const freshId = phase === 'explicit current stack' ? 14 : 13;
+        engine.on('stackTrace', () => stack(program(freshId)));
+        const depth = engine.waitForRequest('evaluate');
+        const fresh = client.request('stackTrace', { threadId: freshThread });
+        expect((await depth).arguments.expression).toBe(DEPTH_EXPRESSION);
+        release();
+        if (explicit) expect(scopesOf(await old)).toEqual([]);
+        else expect(await old).toMatchObject({ success: false, message: expect.stringContaining('no COBOL frame') });
+        expect((await fresh).success).toBe(true);
+        expect(reads()).toEqual(current || list ? [7, freshThread] : [7, 1, 1]);
+        if (current) expect(engine.received('threads')).toHaveLength(0);
+        expect(scopesOf(await client.request('scopes', { frameId: freshId }))[0].name).toBe('WORKING-STORAGE');
+      }
+    );
+  });
+
+  it('forwards the original pause stop for shared thread selection', async () => {
     h = await startShim({ manifests: [helloManifest(ROOT)] });
     await bringUp(h);
     const stacks: Record<number, DebugProtocol.StackFrame[]> = {
@@ -676,35 +798,12 @@ for name, table in [(0, 0), (1, 1), (1, 0)]:
     h.engine.emit('stopped', { reason: 'exception', description: 'Exception 0x80000003 encountered at address 0x1', threadId: 7, allThreadsStopped: true });
     expect((await h.client.nextEvent('stopped')).body).toMatchObject({ reason: 'exception', threadId: 7 });
     expect(h.engine.received('threads')).toHaveLength(0);
-    // After a client pause, the same-looking stop is the debugger's: re-anchored.
-    void h.client.request('pause', { threadId: 7 });
-    await tick(30);
+    // After a client pause, the server needs the original thread and reason to explain the move.
+    await h.client.request('pause', { threadId: 1 });
     h.engine.emit('stopped', { reason: 'exception', description: 'Exception 0x80000003 encountered at address 0x1', threadId: 7, allThreadsStopped: true });
-    expect((await h.client.nextEvent('stopped')).body).toMatchObject({ reason: 'pause', threadId: 1 });
-    expect(h.engine.received('threads')).toHaveLength(1);
-    // The pause was consumed: the next trap stays where it happened.
-    h.engine.emit('stopped', { reason: 'exception', description: 'Exception 0x80000003 encountered at address 0x1', threadId: 7, allThreadsStopped: true });
-    expect((await h.client.nextEvent('stopped')).body).toMatchObject({ reason: 'exception', threadId: 7 });
-    expect(h.engine.received('threads')).toHaveLength(1);
-    // A pause the engine refuses answers nothing: it must not arm the gate for a later trap.
-    h.engine.on('pause', () => engineError('process is not running'));
-    const refused = await h.client.request('pause', { threadId: 7 });
-    expect(refused.success).toBe(false);
-    h.engine.emit('stopped', { reason: 'exception', description: 'Exception 0x80000003 encountered at address 0x1', threadId: 7, allThreadsStopped: true });
-    expect((await h.client.nextEvent('stopped')).body).toMatchObject({ reason: 'exception', threadId: 7 });
-    expect(h.engine.received('threads')).toHaveLength(1);
-  });
-
-  it('does not spend the attach-handshake credit when the attach asked for no stop on entry', async () => {
-    h = await startShim({ manifests: [helloManifest(ROOT)] });
-    await h.client.request('initialize', { clientID: 'test', adapterID: 'lldb' });
-    await h.client.request('attach', { pid: 4242, stopOnEntry: false, __cobol: { manifestDirs: [h.manifestDir] } });
-    h.engine.on('threads', () => ({ threads: [{ id: 7, name: 'thread #3' }, { id: 1, name: 'main' }] }));
-    h.engine.on('stackTrace', () => ({ stackFrames: [frame(71, 'worker', undefined, 0)], totalFrames: 1 }));
-    // CodeLLDB resumed after the attach: the first stop it reports is the program's own trap.
-    h.engine.emit('stopped', { reason: 'exception', description: 'Exception 0x80000003 encountered at address 0x1', threadId: 7, allThreadsStopped: true });
-    expect((await h.client.nextEvent('stopped')).body).toMatchObject({ reason: 'exception', threadId: 7 });
+    expect((await h.client.nextEvent('stopped')).body).toMatchObject({ reason: 'exception', threadId: 7, description: 'Exception 0x80000003 encountered at address 0x1' });
     expect(h.engine.received('threads')).toHaveLength(0);
+    expect(h.engine.received('stackTrace')).toHaveLength(0);
   });
 
   it('leaves a breakpoint stop, a step stop, an entry stop and a real fault on the thread the engine reported', async () => {

@@ -216,6 +216,29 @@ describe.skipIf(SKIP_COBOL)('MCP Server COBOL Debugging Smoke Test @requires-cob
     return startResponse;
   }
 
+  it('a pause answers on the COBOL program thread, and on Windows says which thread reported it', async ctx => {
+    sessionId = (await call('create_debug_session', { language: 'cobol', name: 'cobol-pause' })).sessionId as string;
+    await startOrSkip(ctx, { scriptPath: path.join(COBOL_EXAMPLES_DIR, 'pause.cob'), dapLaunchArgs: { stopOnEntry: false } }, 'pause');
+    await wait(1500); // Let the program enter its C$SLEEP loop.
+    const pause = await call('pause_execution', {});
+    const stack = await call('get_stack_trace', {});
+    const reported = (stack.lastStop as { threadId: number }).threadId;
+    expect(String((pause.location as { file?: string } | undefined)?.file ?? '')).toContain('pause.cob');
+    if (process.platform === 'win32') {
+      // The engine's break-in thread reports the stop; the answer is anchored on the program's.
+      expect(pause.threadId).toBe(stack.threadId);
+      expect(pause.threadId).not.toBe(reported);
+      expect(pause.note).toContain('reported on thread ' + reported);
+    } else {
+      // The signal stops the program's own thread, inside libc's sleep: no thread moved, and
+      // the note names the COBOL frame the answer is anchored on.
+      expect(stack.threadId).toBe(reported);
+      expect(pause.threadId).toBeUndefined();
+      expect(String(pause.note ?? '')).not.toContain('reported on thread');
+      expect(String(pause.note ?? '')).toContain("'PAUSE: 0000-MAIN'");
+    }
+  }, 60000);
+
   it(
     'source-launches hello.cob and shows COBOL-shaped WORKING-STORAGE at a breakpoint',
     async (ctx) => {
@@ -540,7 +563,7 @@ describe.skipIf(SKIP_COBOL)('MCP Server COBOL Debugging Smoke Test @requires-cob
 
       const frames = await fetchStackTrace();
       expect(frames[0].name).toContain('CALLSUB');
-      expect(frames.some(f => (f.name ?? '').includes('CALLMAIN')), 'caller frame should be visible').toBe(true);
+      expect(frames.find(f => f.file?.toLowerCase().endsWith('main.cob'))?.name).toBe('CALLMAIN: 0000-MAIN');
 
       const locals = await localsByName();
       expect(locals.get('LS-TAG')?.value).toBe('"LOCAL "');

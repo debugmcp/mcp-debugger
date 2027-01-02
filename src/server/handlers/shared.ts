@@ -18,7 +18,6 @@ import {
   type SessionStopInfo
 } from '@debugmcp/shared';
 import { isRedactionEnabled } from '../../utils/redaction-mode.js';
-import type { LineContext } from '../../utils/line-reader.js';
 import { buildTruncationNotice, VariableTruncationSummary } from '../../session/variable-caps.js';
 import type { ToolContext } from '../tool-context.js';
 import type { ToolArguments } from '../tool-arguments.js';
@@ -26,7 +25,7 @@ import { validateBreakOnExceptions } from '../tool-validation.js';
 import { debuggerOffWhy } from '../../session/debugger-off.js';
 import type { DebugResult, DebugResultData, LaunchResultData, StopAnswerFields, TreeAnswerFields } from '../../session/session-manager-core.js';
 import type { AttachRequest } from '../../session/attach/attach-controller.js';
-import { runFactsOf, targetNotVerifiedLocal, type RunFacts } from '../../session/run-facts.js';
+import { runFactsOf, type RunFacts } from '../../session/run-facts.js';
 import { ErrorMessages } from '../../utils/error-messages.js';
 import { SessionTerminatedError } from '../../errors/debug-errors.js';
 import { failureResult, type ToolResult } from '../tool-result.js';
@@ -106,60 +105,6 @@ export function debuggerOffWhyFor(ctx: ToolContext, sessionId: string): string |
   return session ? debuggerOffWhy(session) : undefined;
 }
 
-/** The line-context slice the breakpoint and step payloads embed. */
-export type EmbeddedLineContext = Pick<LineContext, 'lineContent' | 'surrounding'>;
-
-/**
- * Read the source around a location for a response payload. Advisory: a
- * failure is logged at debug level (with the caller's label, so the two log
- * lines read the way they always have) and reported as no context, never as a
- * failed tool call.
- */
-export async function readLineContext(
-  ctx: ToolContext,
-  file: string,
-  line: number,
-  logLabel: string
-): Promise<EmbeddedLineContext | undefined> {
-  try {
-    const lineContext = await ctx.lineReader.getLineContext(file, line, { contextLines: 2 });
-    if (lineContext) {
-      return {
-        lineContent: lineContext.lineContent,
-        surrounding: lineContext.surrounding
-      };
-    }
-  } catch (contextError) {
-    // Log but don't fail if we can't get context
-    ctx.logger.debug(`Could not get line context for ${logLabel}`, {
-      file,
-      line,
-      error: contextError
-    });
-  }
-  return undefined;
-}
-
-/**
- * Whether a session is an attach whose target is not on this host, so a
- * file that exists here is not the debuggee's source (issue #899). A local
- * attach — by `processId` or to a loopback endpoint — is not foreign, and
- * neither is any launch. The one spelling for the breakpoint echo, the
- * stale-build check and the server's breakpoint path resolution.
- *
- * A direct start_debugging attach is read as a launch (`attached` is false),
- * except when it records a locality: only one whose target a command list
- * chose does, as unknown (issue #1654), and it is then foreign too.
- */
-export function isForeignAttach(run: Pick<RunFacts, 'attached' | 'targetLocality' | 'targetChangeInFlight'>): boolean {
-  return targetNotVerifiedLocal(run.attached, run.targetLocality, run.targetChangeInFlight === true);
-}
-
-/** The locality a reader words its answer by: unknown while the target may be changing (issue #1654). */
-export function wordedLocality(run: Pick<RunFacts, 'targetLocality' | 'targetChangeInFlight'>): RunFacts['targetLocality'] {
-  return run.targetChangeInFlight ? 'unknown' : run.targetLocality;
-}
-
 /**
  * The run a session belongs to (issue #1214): how its tree's program was
  * started, or nothing for an unknown id. A child session was adopted, not
@@ -207,20 +152,7 @@ export function formatNoDebugTargetError(
 
 /**
  * The stale-build sentence for a location the session's adapter binds
- * through a compiled file (issues #938/#950), or nothing. Advisory like
- * `readLineContext`: every failure is a debug line under the caller's label.
- *
- * Nothing is said when the session is unknown or when the attach target is
- * not on this host (`isForeignAttach`); a policy that declares no generated
- * files is the checker's to answer (nothing, without a file touched). What
- * the engine runs — the transformed launch's program and config — goes to
- * the policy through the checker, and the policy says what it means:
- * js-debug declines a program that is itself a `.ts` or a runner under
- * `node_modules` (the sources run as they are, so there is no build to be
- * stale), the compiled languages name their artefact from it and have
- * nothing to name before a launch. The core knows no language. The launch is
- * read only while the session is a launch: an attach in the same session
- * debugs some other process, whatever was launched before.
+ * through a compiled file (issues #938/#950). Advisory failures never fail the tool.
  */
 export async function describeStaleBuild(
   ctx: ToolContext,
@@ -229,14 +161,7 @@ export async function describeStaleBuild(
   logLabel: string
 ): Promise<string | undefined> {
   try {
-    // The run's (issue #1214): a child was never launched, and what decides
-    // here is how its tree was started.
-    const run = runFactsFor(ctx, sessionId);
-    if (!run || isForeignAttach(run)) {
-      return undefined;
-    }
-    const policy = ctx.sessionManager.getSessionPolicy(sessionId);
-    const evidence = await ctx.buildStaleness.check(file, policy, run.launch);
+    const evidence = await ctx.targetSourceFor(sessionId).staleBuild(file);
     return evidence ? ErrorMessages.staleGeneratedFile(evidence) : undefined;
   } catch (error) {
     ctx.logger.debug(`Could not check build staleness for ${logLabel}`, { file, error });
@@ -373,14 +298,7 @@ export async function hoistPausedChild(
   const pausedChild: Record<string, unknown> = { ...data.pausedChild };
   const location = data.pausedChild.location;
   if (location && !location.unresolvedSource && hasOpenableSourcePath(location.file)) {
-    const [context, staleBuild] = await Promise.all([
-      readLineContext(ctx, location.file, location.line, logLabel),
-      describeStaleBuild(ctx, data.pausedChild.sessionId, location.file, logLabel)
-    ]);
-    if (context) {
-      pausedChild.context = context;
-    }
-    appendNote(pausedChild, staleBuild);
+    await addStopContext(ctx, pausedChild, data.pausedChild.sessionId, location, logLabel);
   }
   response.pausedChild = pausedChild;
   if (data.pausedChild.snapshot) {
@@ -448,13 +366,22 @@ export async function hoistStopLanding(
   if (location.unresolvedSource || !hasOpenableSourcePath(location.file)) {
     return;
   }
-  const [context, staleBuild] = await Promise.all([
-    readLineContext(ctx, location.file, location.line, logLabel),
+  await addStopContext(ctx, response, sessionId, location, logLabel);
+}
+
+async function addStopContext(
+  ctx: ToolContext,
+  response: Record<string, unknown>,
+  sessionId: string,
+  location: { file: string; line: number },
+  logLabel: string
+): Promise<void> {
+  const [{ context, note }, staleBuild] = await Promise.all([
+    ctx.targetSourceFor(sessionId).lineContext(location.file, location.line, logLabel),
     describeStaleBuild(ctx, sessionId, location.file, logLabel)
   ]);
-  if (context) {
-    response.context = context;
-  }
+  if (context) response.context = context;
+  appendNote(response, note);
   appendNote(response, staleBuild);
 }
 
@@ -479,7 +406,10 @@ export function emittableStopInfo(ctx: ToolContext, stop:
 export function redactionSummary(
   items: Array<{ redacted?: boolean }>
 ): { masked: number; notice: string } | undefined {
-  const masked = items.filter(item => item.redacted).length;
+  return redactionSummaryFromCount(items.filter(item => item.redacted).length);
+}
+
+export function redactionSummaryFromCount(masked: number): { masked: number; notice: string } | undefined {
   return masked > 0 ? { masked, notice: REDACTION_NOTICE } : undefined;
 }
 

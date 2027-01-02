@@ -6,7 +6,7 @@ import type { WithSessionId } from '../tool-validation.js';
 import { OUTPUT_BUFFER_CAP, OutputRingBuffer } from '../../session/output-buffer.js';
 import type { ToolContext, ToolHandler } from '../tool-context.js';
 import { failureResult, jsonResult, type ToolResult } from '../tool-result.js';
-import { redactionSummary, runFactsFor } from './shared.js';
+import { redactionSummaryFromCount, runFactsFor } from './shared.js';
 import { endedWithoutProgramTarget, NO_PROGRAM_TARGET_CONNECTED_MESSAGE } from '../../session/run-facts.js';
 
 export async function handleGetOutput(ctx: ToolContext, args: WithSessionId): Promise<ToolResult> {
@@ -25,11 +25,14 @@ export async function handleGetOutput(ctx: ToolContext, args: WithSessionId): Pr
   if (args.tail != null && args.tail < 1) {
     return failureResult('tail must be at least 1');
   }
+  if (args.collapseRepeats != null && typeof args.collapseRepeats !== 'boolean') {
+    return failureResult('collapseRepeats must be a boolean');
+  }
   const since = Math.max(0, args.since ?? 0);
   const buffer = session.outputBuffer ?? new OutputRingBuffer(); // never launched
   const read = args.tail == null
-    ? buffer.read(since, Math.min(args.limit ?? 100, OUTPUT_BUFFER_CAP))
-    : buffer.readTail(args.tail);
+    ? buffer.read(since, Math.min(args.limit ?? 100, OUTPUT_BUFFER_CAP), args.collapseRepeats ?? true)
+    : buffer.readTail(args.tail, args.collapseRepeats ?? true);
   let cursorNote: string | undefined;
   if (args.tail != null) {
     if (args.since != null) cursorNote = 'since is ignored when tail is given.';
@@ -46,7 +49,7 @@ export async function handleGetOutput(ctx: ToolContext, args: WithSessionId): Pr
       cursorNote = `since=${since} is past the newest entry (seq ${read.newestSeq}). ${advice}`;
     }
   }
-  const redaction = redactionSummary(read.entries);
+  const redaction = redactionSummaryFromCount(read.masked ?? 0);
   // A child whose adapter delivers the tree's stdout and stderr on the
   // launch session only (js-debug, issue #1082): say where those are read
   // instead of answering as if the process printed nothing. What is listed
@@ -64,6 +67,7 @@ export async function handleGetOutput(ctx: ToolContext, args: WithSessionId): Pr
     success: true,
     sessionId: args.sessionId,
     entries: read.entries,
+    ...(read.collapsedRuns ? { collapsedRuns: read.collapsedRuns } : {}),
     oldestSeq: read.oldestSeq,
     newestSeq: read.newestSeq,
     nextSince: read.nextSince,

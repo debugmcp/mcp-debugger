@@ -160,6 +160,7 @@ export abstract class SessionManagerOperations extends SessionManagerData {
     const facade = () => this;
     return {
       get logger() { return facade().logger; },
+      targetChangeInFlight: id => this.targetChangeInFlight(id),
       get fileSystem() { return facade().fileSystem; },
       get adapterRegistry() { return facade().adapterRegistry; },
       get proxyManagerFactory() { return facade().proxyManagerFactory; },
