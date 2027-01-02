@@ -56,6 +56,7 @@ describe('cobol shim step loop', () => {
   it.each(['unmaintained', '38|"hello.cob"'])('steps past the answered statement without another read (%s)', async result => {
     const manifest = helloManifest(ROOT);
     manifest.generator.argv = ['-C'];
+    manifest.programs[0].procedure.statements = [38, 39].map(line => ({ sourceFileId: 1, line, verb: 'MOVE' }));
     manifest.programs[0].plainLineMap = [{ cLine: 120, sourceFileId: 1, line: 38 }];
     let reads = 0;
     h = await startShim({ manifests: [manifest] });

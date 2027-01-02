@@ -190,6 +190,15 @@ export class SessionState {
     return this.nextFrameId++;
   }
 
+  /** Internal reads may have cached the previous map before the first client stack. */
+  dropProgramFrames(program: ProgramEntry): void {
+    for (const [id, frame] of this.frames) {
+      if (frame.program !== program) continue;
+      this.frames.delete(id);
+      this.deepFetched.delete(frame.threadId);
+    }
+  }
+
   cacheFrame(frame: CachedFrame): void {
     this.frames.set(frame.id, frame);
   }

@@ -862,6 +862,8 @@ describe('GnuCobolBuilder', () => {
         const manifest = helloManifest(srcDir);
         if (!input.generator.argv.includes('-fdump=ALL')) {
           manifest.programs[0].items = [];
+          manifest.sources[0].id = 7;
+          for (const row of manifest.programs[0].lineMap) row.sourceFileId = 7;
           manifest.programs[0].lineMap[0].cLine = 100;
         }
         return manifest;
@@ -876,7 +878,20 @@ describe('GnuCobolBuilder', () => {
       const saved = readJson<CobolManifest>(result.manifestPaths[0]).programs[0];
       expect(saved.lineMap[0].cLine).toBe(127);
       expect(saved.plainLineMap?.[0].cLine).toBe(100);
+      expect(saved.plainLineMap?.[0].sourceFileId).toBe(1);
       expect(saved.items.length).toBeGreaterThan(0);
+    });
+
+    it('reports a program missing from the plain translation and keeps its dump map', async () => {
+      vi.mocked(parseGeneratedC).mockImplementation(input => {
+        const manifest = helloManifest(srcDir);
+        if (!input.generator.argv.includes('-fdump=ALL')) manifest.programs = [];
+        return manifest;
+      });
+      const result = await makeBuilder(fakeSpawn()).build({ program: exe, mode: 'manifest-only', attach: true, sources: [program], artifactRoot });
+      expect(result.success).toBe(true);
+      expect(result.diagnostics.join(' ')).toContain('no generated rows for HELLO');
+      expect(result.manifests[0].programs[0].lineMap[0].cLine).toBe(127);
     });
 
     it('keeps the dump manifest when plain translation fails', async () => {

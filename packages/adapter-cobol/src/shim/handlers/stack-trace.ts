@@ -39,7 +39,8 @@ function identifyProgram(state: SessionState, frame: DebugProtocol.StackFrame): 
 // selected frame. The source index belongs to the module, not the manifest.
 const STATEMENT_EXPRESSION =
   '/py (lambda m: (lambda n, t: "unreadable" if n > 0xffffffff else ' +
-  '"unmaintained" if n == 0 or t.GetValueAsUnsigned(1) == 0 else ' +
+  '"unmaintained" if t.GetValueAsUnsigned(1) == 0 and m.GetChildMemberWithName("module_name").GetValueAsUnsigned(0) != 0 else ' +
+  '"unreadable" if n == 0 or t.GetValueAsUnsigned(1) == 0 else ' +
   '"%d|%s" % (n & 0xfffff, t.GetChildAtIndex(n >> 20, True, True).GetSummary()))' +
   '(m.GetChildMemberWithName("module_stmt").GetValueAsUnsigned(0x100000000), ' +
   'm.GetChildMemberWithName("module_sources")))(lldb.frame.FindVariable("module").Dereference())';
@@ -62,7 +63,12 @@ async function readStatement(engine: EngineRequester, frameId: number, entry: Pr
     while (segments.length) {
       const suffix = '/' + segments.join('/');
       const matches = sources.filter(source => ('/' + normalisePath(source.path)).endsWith(suffix));
-      if (matches.length === 1) return { source: matches[0], line: Number(parts[1]) };
+      if (matches.length === 1) {
+        // -ftrace can leave module_stmt pointing at the paragraph header.
+        const line = Number(parts[1]);
+        if (!entry.program.procedure.statements.some(row => row.sourceFileId === matches[0].id && row.line === line)) return;
+        return { source: matches[0], line };
+      }
       if (matches.length > 1) return;
       segments.shift();
     }
@@ -73,7 +79,7 @@ async function readStatement(engine: EngineRequester, frameId: number, entry: Pr
 
 const PLAIN_WARNING = 'COBOL statement not maintained. Using the plain-build map, exact when the other compiler options match. Build with -fsource-location or use manifestDirs from the actual build for certainty.';
 const MISSING_WARNING = 'COBOL statement not maintained and plain-build translation unavailable. Estimating lines from the dump map. Use manifestDirs from the actual build.';
-const READ_WARNING = 'COBOL statement could not be read via CodeLLDB /py (module_stmt and module_sources). Estimating lines from the dump map. Use manifestDirs from the actual build.';
+const READ_WARNING = 'A statement-level COBOL location could not be read via CodeLLDB /py (module_stmt and module_sources). Estimating lines from the dump map. Use manifestDirs from the actual build.';
 
 /** Select generated coordinates once per program. Never change map on failed reads. */
 export async function readRuntimeStatements(engine: EngineRequester, state: SessionState, frames: DebugProtocol.StackFrame[], warn: (message: string, timeout: boolean) => void): Promise<Map<number, Statement>> {
@@ -101,6 +107,7 @@ export async function readRuntimeStatements(engine: EngineRequester, state: Sess
       if (entry.statementMode === 'unmaintained' && program.plainLineMap?.length) {
         // PERFORM ranges and return addresses use the same C coordinate system.
         entry.program = { ...program, lineMap: program.plainLineMap, controlFlow: program.plainControlFlow };
+        state.dropProgramFrames(entry);
       }
     }
     if (typeof statement === 'object') {
