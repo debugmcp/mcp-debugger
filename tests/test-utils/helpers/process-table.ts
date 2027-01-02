@@ -12,6 +12,7 @@ import path from 'path';
 import { resolveCommand } from '@debugmcp/shared';
 import { forEachBounded } from '../../../src/utils/bounded-concurrency.js';
 import { PROC_SCAN_CONCURRENCY } from '../../../src/utils/proc-scan-concurrency.js';
+import { withDeadline } from './with-deadline.js';
 import type { ScannedProcess } from '../../../src/utils/process-scan.js';
 
 /**
@@ -178,36 +179,6 @@ export function execFileBounded(
   });
 }
 
-async function withDeadline<T>(
-  step: string,
-  timeoutMs: number,
-  run: (innerTimeoutMs: number, signal: AbortSignal) => Promise<T>
-): Promise<T> {
-  // Leave 1 ms margin for an inner command timeout (e.g. execFileBounded) to
-  // kill its child and surface its own error before the outer step guard fires.
-  const innerTimeoutMs = timeoutMs > 1 ? timeoutMs - 1 : 1;
-  const controller = new AbortController();
-  const attempt = run(innerTimeoutMs, controller.signal);
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeoutPromise = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => {
-      controller.abort();
-      reject(
-        Object.assign(
-          new Error(`Process table step "${step}" timed out after ${timeoutMs}ms`),
-          { code: 'ETIMEDOUT' }
-        )
-      );
-    }, timeoutMs);
-    timer.unref?.();
-  });
-  try {
-    return await Promise.race([attempt, timeoutPromise]);
-  } finally {
-    if (timer !== undefined) clearTimeout(timer);
-  }
-}
-
 function formatQueryError(step: string, image: string, command: string, error: unknown): Error {
   const err = error as NodeJS.ErrnoException & {
     killed?: boolean;
@@ -255,7 +226,7 @@ async function withQueryRetry<T>(
     if (i > 0 && remaining <= 0) break;
     attempts++;
     try {
-      return await withDeadline(step, Math.max(1, remaining), runAttempt);
+      return await withDeadline(`Process table step "${step}"`, Math.max(1, remaining), runAttempt);
     } catch (error) {
       lastError = error;
       if (i === QUERY_RETRY_DELAYS_MS.length) break;
@@ -582,7 +553,7 @@ export async function captureProcesses(input: readonly number[], options: Proces
           const matches = windows
             ? await waitWindows([pid], options, 0, identities, 'endSurvivors')
             : listMatching
-              ? await withDeadline('endSurvivors', perPidCapMs, (remainingMs) => listMatching(remainingMs))
+              ? await withDeadline('Process table step "endSurvivors"', perPidCapMs, (remainingMs) => listMatching(remainingMs))
               : await listPidsByImageInternal(image, options, 'endSurvivors');
           if (!matches.includes(pid)) continue;
           try {
